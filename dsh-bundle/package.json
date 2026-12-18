@@ -1,9 +1,9 @@
 {
-  "name": "@local/lf24-mcp-demo",
-  "version": "0.2.0",
+  "name": "@local/lf24-mcp",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "LF24 MCP simulator bundle for DeepSeek Harness. Virtual devices only.",
+  "description": "LF24 MCP hardware bridge bundle for DeepSeek Harness.",
   "exports": {
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"

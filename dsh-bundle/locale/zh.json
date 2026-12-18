@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "LF24 MCP 模拟版",
-    "description": "添加两台虚拟 LF24 和五个 MCP 工具。只做模拟，不访问 USB 或真机。",
+    "title": "LF24 MCP 真机版",
+    "description": "连接用户明确确认的真实 LF24 CH340 串口。写入会改变物理磁搅和灯光设置。",
     "detail": "docs/DETAIL.md"
   }
 }

@@ -1,0 +1,168 @@
+import tempfile
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from lf24_mcp.errors import (
+    DeviceIdentityError,
+    DeviceNotFoundError,
+    DeviceOfflineError,
+    InvalidRequestError,
+)
+from lf24_mcp.manager import DeviceManager
+from lf24_mcp.protocol import STIR_CHANNELS
+from lf24_mcp.settings import Settings
+
+
+def port_info(device="COM3", vid=0x1A86, pid=0x7523, serial_number="USB-1", location="1-3:1.0"):
+    return SimpleNamespace(
+        device=device, vid=vid, pid=pid, serial_number=serial_number, location=location,
+        description="USB-SERIAL CH340", manufacturer="wch.cn", product="USB Serial", hwid="USB VID:PID",
+    )
+
+
+def stir_block(block):
+    return [
+        {"block": str(block), "ch": ch, "target_rpm": 0, "actual_rpm": 0}
+        for ch in STIR_CHANNELS
+    ]
+
+
+class RecordingBus:
+    instances = []
+
+    def __init__(self, port, settings):
+        self.port = port
+        self.closed = False
+        self.requests = []
+        self.__class__.instances.append(self)
+
+    @property
+    def is_open(self):
+        return not self.closed
+
+    def request_ascii(self, frame, expected_block):
+        self.requests.append((frame, expected_block))
+        return stir_block(expected_block)
+
+    def close(self):
+        self.closed = True
+
+
+class ManagerTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="lf24-manager-test-")
+        self.settings = Settings(state_dir=Path(self.tmp.name), readback_delay_s=0)
+        RecordingBus.instances = []
+        self.ports = [port_info()]
+        self.patcher = patch("lf24_mcp.manager.SerialBus", RecordingBus)
+        self.patcher.start()
+        self.manager = DeviceManager(self.settings, port_lister=lambda: self.ports)
+
+    def tearDown(self):
+        self.manager.close_all()
+        self.patcher.stop()
+        self.tmp.cleanup()
+
+    def bind(self, name=None):
+        return self.manager.bind_device("COM3", name)
+
+    def test_listing_never_opens_or_sends(self):
+        payload = self.manager.list_devices()
+        self.assertEqual(payload["devices"], [])
+        self.assertEqual(payload["unbound_candidate_ports"][0]["port"], "COM3")
+        self.assertEqual(RecordingBus.instances, [])
+        self.assertFalse((Path(self.tmp.name) / "devices.json").exists())
+
+    def test_bind_validates_port_and_ch340_then_probes_read_only(self):
+        with self.assertRaises(DeviceNotFoundError):
+            self.manager.bind_device("COM9")
+        self.ports = [port_info(device="COM4", vid=0x0403)]
+        with self.assertRaises(InvalidRequestError):
+            self.manager.bind_device("COM4")
+        self.assertEqual(RecordingBus.instances, [])
+        self.ports = [port_info()]
+        result = self.bind()
+        self.assertEqual(result["device_id"], "LF24-1")
+        self.assertEqual(len(result["probe_block1"]), 4)
+        self.assertEqual(len(RecordingBus.instances), 1)
+        self.assertTrue(RecordingBus.instances[0].closed)
+        self.assertEqual(RecordingBus.instances[0].requests, [(b"7E:REQ:CJ:1:E8", "1")])
+        self.assertIn("LF24-1", self.manager._registry["devices"])
+        self.assertTrue((Path(self.tmp.name) / "devices.json").exists())
+
+    def test_bind_refuses_duplicate_or_bad_name(self):
+        self.bind()
+        with self.assertRaises(InvalidRequestError):
+            self.manager.bind_device("COM3", "other")
+        with self.assertRaises(InvalidRequestError):
+            self.manager.bind_device("COM3", "LF24-1")
+        with self.assertRaises(InvalidRequestError):
+            self.manager.bind_device("COM3", "bad name")
+
+    def test_get_bus_reuses_one_handle_and_unbind_closes(self):
+        self.bind()
+        port = self.ports[0]
+        bus1 = self.manager.get_bus("LF24-1")
+        bus2 = self.manager.get_bus("LF24-1")
+        self.assertIs(bus1, bus2)
+        self.assertFalse(bus1.closed)
+        online = self.manager.list_devices()["devices"][0]
+        self.assertEqual(online["status"], "online")
+        self.assertEqual(online["port"], port.device)
+        self.manager.unbind_device("LF24-1")
+        self.assertTrue(bus1.closed)
+        with self.assertRaises(DeviceNotFoundError):
+            self.manager.get_bus("LF24-1")
+        self.assertEqual(self.manager.list_devices()["unbound_candidate_ports"][0]["port"], "COM3")
+
+    def test_unplug_closes_handle_then_replug_opens_new_handle(self):
+        self.bind()
+        old = self.manager.get_bus("LF24-1")
+        self.ports = []
+        with self.assertRaises(DeviceOfflineError):
+            self.manager.get_bus("LF24-1")
+        self.assertTrue(old.closed)
+        self.assertEqual(self.manager.list_devices()["devices"][0]["status"], "offline")
+        self.ports = [port_info()]
+        new = self.manager.get_bus("LF24-1")
+        self.assertIsNot(new, old)
+        self.assertFalse(new.closed)
+
+    def test_same_port_different_identity_is_rejected(self):
+        self.bind()
+        old = self.manager.get_bus("LF24-1")
+        self.ports = [port_info(serial_number="USB-2", location="1-4:1.0")]
+        with self.assertRaises(DeviceIdentityError):
+            self.manager.get_bus("LF24-1")
+        self.assertTrue(old.closed)
+        device = self.manager.list_devices()["devices"][0]
+        self.assertEqual(device["status"], "identity_changed")
+
+    def test_com_changes_but_usb_fingerprint_matches(self):
+        self.bind()
+        old = self.manager.get_bus("LF24-1")
+        self.ports = [port_info(device="COM7")]
+        new = self.manager.get_bus("LF24-1")
+        self.assertIsNot(old, new)
+        self.assertTrue(old.closed)
+        self.assertEqual(new.port, "COM7")
+        self.assertEqual(self.manager.list_devices()["devices"][0]["port"], "COM7")
+
+    def test_two_physical_units_get_distinct_ids(self):
+        self.ports = [
+            port_info(device="COM3", serial_number="USB-1", location="1-3:1.0"),
+            port_info(device="COM5", serial_number="USB-2", location="1-4:1.0"),
+        ]
+        self.assertEqual(self.manager.bind_device("COM3")["device_id"], "LF24-1")
+        self.assertEqual(self.manager.bind_device("COM5")["device_id"], "LF24-2")
+        a = self.manager.get_bus("LF24-1")
+        b = self.manager.get_bus("LF24-2")
+        self.assertIsNot(a, b)
+        self.assertEqual((a.port, b.port), ("COM3", "COM5"))
+        self.assertEqual(self.manager.list_devices()["unbound_candidate_ports"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

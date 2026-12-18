@@ -1,16 +1,14 @@
-# LF24 MCP 模拟版
+# LF24 MCP 真机版
 
-只为本机 DeepSeek Harness 添加一个名为 `lf24_demo` 的 stdio MCP 连接。它暴露五个工具，用于体验对两台虚拟 LF24（SIM-A、SIM-B）的磁搅和整板灯光设置。
+为本机 DeepSeek Harness 添加一个名为 `lf24` 的 stdio MCP 服务，用于读取和设置真实 LF24。
 
-## 使用
+LF24 有 6 张 Block 控制板，每张板 4 个磁搅位 CH0–CH3，共 24 位。磁搅可逐位或整板/跨板同通道设置；灯光只能按整个 Block 调整。
 
-安装后新开一个会话，对 Harness 说：“用 lf24_demo 列出虚拟设备。”也可以让它把 SIM-A 所有 Block 的 CH1 设为 800 RPM，再读回两台设备。所有结果都是模拟数据。
+## 安全
 
-## 边界
+- 安装本包不会自动选择串口或写入仪器。先调用 `list_devices`，由用户明确确认端口后再 `bind_device`。
+- `set_stirring` 会改变真实磁搅。SET 没有 ACK；只有回读目标相符才返回 `target_verified`。`actual_at_target_now` 只是瞬时读数，不代表已稳定。
+- `set_block_light` 只证明 Modbus 寄存器写入得到匹配回显，不证明实际光输出。没有已验证的停止/急停命令；卸载不会停止仪器。
+- 软件保护默认值（RPM 2000、灯光原始值 150）不是固件额定值，部署前由设备工程师确认。
 
-- 不打开 USB 或串口，没有真机驱动；`ascii_preview` 不是实际发出的指令。
-- 磁搅只模拟目标值和瞬时等于目标的转速；灯光只有整 Block 接口。
-- 首次启动需要联网，并通过 `uvx` 拉取固定的 `v0.2.0` 版本；依赖只来自本仓库和 PyPI。
-- 如果已手动添加同名 MCP 服务，不要再安装本配置包。卸载时在插件页移除本包即可。
-
-安装、自检和卸载细节见仓库的 `INSTALL.md`。
+安装、权限与卸载见仓库 `INSTALL.md`，协议和边界见 `HARDWARE.md`。

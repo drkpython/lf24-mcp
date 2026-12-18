@@ -1,151 +1,147 @@
-# LF24 模拟版安装说明
+# LF24 MCP 真机版安装指南
 
-适用版本：**v0.2.0**。服务名 `lf24_demo`，命令 `lf24-demo`。仅模拟两台虚拟 LF24，不包含 USB、串口或真机驱动。
+适用版本：**v0.3.0**。MCP 服务名 `lf24`，程序 `lf24-mcp`。安装、自检和列举端口不会写仪器。
 
-## 给智能体的一句话操作规则
+## 准备
 
-先确认用户要用哪个客户端、安装在这台电脑上。只改用户指定的客户端，保留其他 MCP 和同名已有配置，不要求管理员权限，不改信任策略。先验证，再注册，最后在新会话调用一次 `lf24_demo`。任何一步失败都报告实际错误和尚未验证的部分，不要声称安装完成。
-
-推荐直接按下面“Codex、Claude Code、DeepSeek Harness、其他客户端”中对应的方式。终端方式需要 `git` 和 [`uv`](https://docs.astral.sh/uv/getting-started/installation/)（提供 `uvx`）；首次需联网。`uvx` 会下载固定版本源码及依赖，不需要先克隆仓库。
+- 一台已连接电脑的真实 LF24，Windows 已安装对应 CH340 驱动。多台仪器通过 USB HUB 接入时可以分别绑定。
+- 选用的本地智能体；终端方式还需要它自己的命令行程序和 [`uv`](https://docs.astral.sh/uv/getting-started/installation/)（提供 `uvx`）。首次联网下载依赖。
+- **写入前必须由用户确认是哪个串口。** CH340 厂商 ID 只是候选线索，不等于 LF24 身份。
 
 ## Codex
 
-在用户终端运行：
+终端运行：
 
 ```sh
-codex mcp add lf24_demo -- uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.2.0 lf24-demo --shared-demo
+codex mcp add lf24 -- uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.3.0 lf24-mcp
 ```
 
-然后让用户**新开 Codex 会话**，或让 Codex 在新会话中调用 `list_devices`。检查：
+新开 Codex 会话，对智能体说：
 
-```sh
-codex mcp get lf24_demo
-```
+> 用 lf24 列出已绑定设备和可用串口。先不要写入。
 
-应显示由 `uvx` 启动、最后两个参数为 `lf24-demo --shared-demo`。已有同名配置时不要强制覆盖，先核对它是否指向本仓库。
+`codex mcp get lf24` 可核对已注册的启动命令。已有同名配置时先核对归属，不要静默覆盖。
 
 ## Claude Code
 
-在用户终端运行：
+终端运行（保留 `"--"` 两侧双引号，PowerShell、CMD 和 bash 都使用这个写法）：
 
 ```sh
-claude mcp add --transport stdio --scope user lf24_demo "--" uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.2.0 lf24-demo --shared-demo
+claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.3.0 lf24-mcp
 ```
 
-请保留 `"--"` 两侧的双引号，以便 PowerShell、CMD 和 bash 都正确解析参数。
-
-再用 `claude mcp get lf24_demo` 核对，重新打开会话或让客户端重新连接。未受信任目录可能只显示“尚未检查”；以新会话中实际可调用为准。
+新开会话，同样先用 `list_devices` 枚举。`claude mcp get lf24` 可核对；未受信任目录可能显示尚未检查，以新会话的实际工具调用为准。
 
 ## DeepSeek Harness
 
-### 推荐：把下面整句发给 Harness
+### 对 Harness 说
 
-> 请把 LF24 模拟版 MCP 安装到当前 DeepSeek Harness：读取 https://github.com/drkpython/lf24-mcp/blob/v0.2.0/INSTALL.md 的 DeepSeek Harness 步骤，保留已有插件和 MCP 配置，先自检，再确认 lf24_demo 能列出两台虚拟设备。只模拟，不接真机。
+> 请把 LF24 真机版 MCP 安装到当前 DeepSeek Harness：读取 https://github.com/drkpython/lf24-mcp/blob/v0.3.0/INSTALL.md 的 DeepSeek Harness 步骤，保留已有插件和 MCP 配置，先做离线自检，再确认 lf24 工具可用。不要自动给任何串口发写指令。
 
-### Harness 智能体照这个做
+### 智能体安装步骤
 
-仓库为 DeepSeek Harness 准备了一个**只做配置的插件包**：[dsh-bundle](dsh-bundle/README.md)。它插入一条本地 stdio MCP 配置；没有自己的后台程序、没有构建脚本，也不访问硬件。
+仓库为 DeepSeek Harness 准备了只做配置的 [dsh-bundle](dsh-bundle/README.md)：插入一个名为 `lf24` 的本地 stdio MCP 服务，以 `uvx` 启动固定版本 `lf24-mcp`。它没有后台程序、没有构建脚本、不自动设置串口。
 
-1. 确定一个用户可长期保留的安装目录，把本仓库的 `v0.2.0` 标签克隆到那里（若文件已由用户解压，直接使用解压目录）。不要覆盖用户的仓库或已有插件目录。
-2. 先确认 `uvx` 可用。可用下面这条只验证内存模拟器的命令，不改任何配置：
+1. 选择用户可长期保留的目录，把仓库 `v0.3.0` 标签克隆或解压到那里；不要覆盖已有项目。
+2. 确认 `uvx` 可用，先运行离线协议自检：
 
    ```sh
-   uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.2.0 lf24-demo --self-test
+   uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.3.0 lf24-mcp --self-test
    ```
 
-   应得到 `PASS | 5 tools, 2 simulated LF24s. No physical I/O.`。若 `uvx` 不存在，请先按官方文档安装 uv。
-3. 如果当前版本提供插件安装工具，使用它的官方方式安装仓库中的 `dsh-bundle` 目录（本机路径，不是修改设置文件）。若装的是官方 `@deepseek-ai/dsh` CLI 的非 Desktop profile，也可由用户在该 profile 用 `dsh plugin --profile <profile> add <本地 dsh-bundle 路径>`。**DeepSeek Harness Desktop 的 profile 由应用管理，不要用终端直接改它的配置文件。**
-4. 对界面用户：在 Harness 的插件页选择添加本地插件，选中 `dsh-bundle` 目录；若客户端提示需要重启或信任，按客户端正常流程让用户确认。不要为了测试改安全策略。
-5. 重新打开会话，确认出现 `mcp__lf24_demo__list_devices` 并能返回 `SIM-A`、`SIM-B`、`simulation: true`。能发现 5 个工具才算连接成功。
+   它只验证离线组帧、CRC、回包解析，**不打开真实串口，不是硬件验收**。安装完成后再用 `list_devices` 发现端口。
+3. 如果 Harness 版本提供插件安装工具，使用其官方方式安装本地 `dsh-bundle` 目录，路径必须是本机绝对路径。若只提供人工界面，在 Harness 的插件页添加本地插件并选择这个目录。DeepSeek Harness Desktop 的 profile 由应用管理，不要手工覆盖设置文件。
+4. 按客户端正常流程完成需要的确认，然后新开会话，确认可调用 `mcp__lf24__list_devices`。若无法安装或工具没有出现，报告实际错误，不修改用户信任策略。
+5. 告诉用户下一步由他们确认串口。**不要自动调用写入工具、不要自动绑定任何候选端口。**
 
-只安装一种方式：插件包或设置里的手动 MCP 项二选一，两者同名会冲突。
+### 手动备用：在设置中新增本地 MCP
 
-### 人工备用：在 Harness 设置里手动添加本机 MCP
-
-若插件的安装入口与上面描述的版本不同，可在支持 MCP 管理的 Harness 设置页新增一条本地 stdio 服务：
+与插件包二选一，不要同时添加同名服务。当前支持 MCP 管理的 Harness 设置页中填写：
 
 | 字段 | 值 |
 |---|---|
-| 名称 | `lf24_demo` |
-| 传输 | `stdio`（本地进程） |
+| 名称 | `lf24` |
+| 传输 | `stdio` |
 | 命令 | `uvx` |
-| 参数 | `--from`、`git+https://github.com/drkpython/lf24-mcp.git@v0.2.0`、`lf24-demo`、`--shared-demo`（依次四个参数） |
+| 参数（依次） | `--from`、`git+https://github.com/drkpython/lf24-mcp.git@v0.3.0`、`lf24-mcp` |
 
-旧式或直接声明 `@deepseek-ai/dsh-mcp-client` 的配置写法如下，仅作核对；有 MCP 管理器时用上面的设置或配置包，不要重复添加：
+旧式直接声明 `@deepseek-ai/dsh-mcp-client` 的等价片段：
 
 ```yaml
-- id: mcp-lf24-demo
+- id: mcp-lf24
   name: '@deepseek-ai/dsh-mcp-client'
   config:
-    serverName: lf24_demo
+    serverName: lf24
     transport: stdio
     command: uvx
     args:
       - --from
-      - git+https://github.com/drkpython/lf24-mcp.git@v0.2.0
-      - lf24-demo
-      - --shared-demo
+      - git+https://github.com/drkpython/lf24-mcp.git@v0.3.0
+      - lf24-mcp
     failOnStartupError: true
 ```
 
-Harness 会先启动探测进程再启动服务进程；本模拟器启动时不访问 USB，未调用工具前不创建共享数据库。
-
 ## 其他本地 stdio 客户端
 
-先运行自检：
+先运行离线自检：
 
 ```sh
-uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.2.0 lf24-demo --self-test
+uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.3.0 lf24-mcp --self-test
 ```
 
-再按该客户端的 MCP 文档添加本地 stdio 服务。通用字段是命令 `uvx`，参数依次为 `--from`、`git+https://github.com/drkpython/lf24-mcp.git@v0.2.0`、`lf24-demo`、`--shared-demo`，服务名可用 `lf24_demo`。以下 `mcpServers` JSON 只是一种常见格式，**不是所有客户端都接受**；不要把它整段覆盖已有的服务器字典：
+按客户端文档添加本地 stdio 服务：名称 `lf24`，命令 `uvx`，参数依次为 `--from`、`git+https://github.com/drkpython/lf24-mcp.git@v0.3.0`、`lf24-mcp`。以下 `mcpServers` JSON 只是一种常见格式，不适用于所有客户端，也不要整段覆盖已有服务器：
 
 ```json
 {
   "mcpServers": {
-    "lf24_demo": {
+    "lf24": {
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/drkpython/lf24-mcp.git@v0.2.0",
-        "lf24-demo",
-        "--shared-demo"
+        "git+https://github.com/drkpython/lf24-mcp.git@v0.3.0",
+        "lf24-mcp"
       ]
     }
   }
 }
 ```
 
-## 没有 uvx：下载 ZIP 或本地安装
+## 没有 uvx：下载 ZIP 本地安装
 
-1. 从 [v0.2.0 Release](https://github.com/drkpython/lf24-mcp/releases/tag/v0.2.0) 下载 `lf24-mcp-v0.2.0.zip`，或从该标签下载源码，完整解压到固定的新目录。不要把它解压到其他项目里，也不要使用管理员权限。
-2. 需要 Python 3.10+（含 venv、pip）或 uv。Windows 双击 `connect.cmd`；macOS/Linux 在该目录运行 `sh connect.sh`。菜单里选 1 是 Codex、2 是 Claude Code、6 是仅自检。
-3. 在项目目录可运行 `python connect.py codex`、`python connect.py claude`、`python connect.py deepseek`、`python connect.py generic`、`python connect.py test`。脚本先在 `.venv` 安装本包并运行自检，成功后才尝试注册。已有同名客户端配置会保留。
-4. `deepseek` 菜单用于打印或核对配置，不直接写入 Harness profile；DeepSeek Harness 请按上一节安装插件包或手动添加。
+1. 从 [v0.3.0 Release](https://github.com/drkpython/lf24-mcp/releases/tag/v0.3.0) 下载 `lf24-mcp-v0.3.0.zip`，完整解压到固定的新目录。需要 Python 3.10+（含 venv、pip）或 uv。
+2. Windows 双击 `connect.cmd`，macOS/Linux 在目录中运行 `sh connect.sh`。菜单 1 注册 Codex，2 注册 Claude Code，4 显示 DeepSeek Harness 配置，6 只做安装与离线协议自检。
+3. 也可在安装目录运行 `python connect.py codex|claude|deepseek|generic|test`。安装器先构建 `.venv` 并运行离线自检；不会打开串口或写仪器。
+4. DeepSeek Harness 的配置包安装或手动设置见上一节。
 
-验证命令（安装后，在任意目录；不需要共享模拟数据）：
+## 首次硬件验收（只读开始）
 
-```sh
-uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.2.0 lf24-demo --self-test
-```
+1. 在新会话对智能体说“用 lf24 列出已绑定设备和可用串口”。检查 `unbound_candidate_ports`。
+2. 用户确认具体 COM 口后说“把 COM3 绑定为 LF24-1”。`bind_device` 只发送一次 `REQ Block 1`，严格收到四个通道合法回包才保存绑定。
+3. 说“读取 LF24-1 全部六个 Block 的磁搅数据”。确认 24 个位置、目标值和实际值都有返回；读取错误或部分缺失时应失败，不继续写入。
+4. 先确认固件规格和保护上限。需要调整时在启动 MCP 前设置环境变量：
 
-也会在安装目录的 `.venv` 中由 `python connect.py test` 执行同样的内存自检。内存自检不读写 `~/.lf24-mcp-demo/simulation.sqlite3`。
+   | 变量 | 默认 | 说明 |
+   |---|---:|---|
+   | `LF24_MAX_RPM` | 2000 | 磁搅目标软件保护上限，非固件额定值 |
+   | `LF24_MAX_LIGHT` | 150 | 灯光原始值软件保护上限，非固件额定值 |
+   | `LF24_LUX_REGISTERS` | 0x0060,0x0061,0x0062,0x0063 | 整 Block 写入的四个寄存器 |
+   | `LF24_SLAVE_MAP` | 1,2,3,4,5,6 | Block 1..6 → Modbus 从站 |
+   | `LF24_ASCII_TIMEOUT` / `LF24_MODBUS_TIMEOUT` | 1.0 / 0.5 | 秒 |
+   | `LF24_READBACK_DELAY` | 0.05 | 秒 |
+   | `LF24_STATE_DIR` | `~/.lf24-mcp` | 绑定、串口锁目录 |
 
-## 验证安装
+   终端方式要改变保护值时，通过客户端支持的 `env` 配置传入上表环境变量；各客户端语法不同，以官方文档为准。默认值只覆盖已给协议样例，不代表设备最大能力。
+5. 用户明确同意后才开始写入。磁搅 `set_stirring` 的结果要检查 `status="target_verified"`；灯光检查 `status="register_writes_acknowledged"` 且 `optical_output_verified=false`。任何 `isError=true` 都不能算成功。
 
-- `list_devices` 返回两台虚拟设备，并含 `simulation: true`、`hardware_access: false`。
-- `read_stirring` 的 `device_id=SIM-A, block=all` 返回 24 个位置；设完 6 个 CH1 为 800 后，SIM-A 恰好 6 个位置为 800，SIM-B 不跟着变。
-- `set_block_light` 收到单个 `ch`、未知设备、超出模拟范围的数值时会返回错误。
-- 退出并重新打开客户端再调用一次，确认重启后工具仍然可用。
-- 终端显示“已注册”后，还需要在新会话中实际调用一次。
+## 多台与并发
+
+每台 LF24 有自己的串口和绑定名（如 `LF24-1`, `LF24-2`），工具调用的 `device_id` 必须显式指定。同一串口同一时刻只允许一个 MCP 进程持有，另一个进程会得到 `port_busy`；这避免了跨智能体交错写入，但不是多智能体任务队列，也不代表另一个客户端可以安全并发控制同一台。
 
 ## 卸载
 
-- Codex：`codex mcp remove lf24_demo`。
-- Claude Code：`claude mcp remove lf24_demo --scope user`。
-- DeepSeek Harness：在插件页移除 LF24 插件，或在 MCP 设置中删除 `lf24_demo`；不要让用户手工改 profile 文件。
-- 退出相关进程后可删除插件/源码目录及模拟数据库 `~/.lf24-mcp-demo/simulation.sqlite3`。若不需要保留模拟数据，删除数据库前可先备份。
+- `codex mcp remove lf24`
+- `claude mcp remove lf24 --scope user`
+- DeepSeek Harness 在插件页或 MCP 设置移除 `lf24`；不要手改 profile 文件。
+- 退出占用串口的客户端后可删除安装目录和 `~/.lf24-mcp`。**卸载只关闭本机程序，不会停止正在转动的磁搅或关灯**；仪器会保持最后设置状态，请按实验室流程处理。
 
-## 版本与边界
-
-本安装说明只适用于 LF24 模拟版。真实硬件尚未接入，设计边界见 [HARDWARE.md](HARDWARE.md)。
+协议和边界见 [HARDWARE.md](HARDWARE.md)；目前没有已验证的紧急停止工具。

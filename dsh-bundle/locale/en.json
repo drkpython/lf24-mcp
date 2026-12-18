@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "LF24 MCP simulator",
-    "description": "Adds two simulated LF24 instruments and five MCP tools. Simulator only; no USB or real hardware access.",
+    "title": "LF24 MCP hardware bridge",
+    "description": "Connects a real LF24 on a user-confirmed CH340 serial port. Writes can change physical stirring and light settings.",
     "detail": "docs/DETAIL.md"
   }
 }

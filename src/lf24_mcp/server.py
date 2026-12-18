@@ -1,0 +1,146 @@
+"""MCP surface for a real LF24. Tool descriptions are part of the safety contract."""
+from __future__ import annotations
+
+import json
+
+from mcp import types
+from mcp.server import Server
+
+from .errors import LF24Error
+from .operations import LF24Operations
+from .settings import Settings
+
+_ops: LF24Operations | None = None
+_settings: Settings | None = None
+
+INSTRUCTIONS = """LF24 is a REAL laboratory instrument controlled over USB-CH340 serial at 115200 8N1. Your tool calls can change physical hardware.
+
+MODEL: One LF24 has exactly 6 control boards called Blocks (IDs "1".."6"). Each Block has 4 magnetic-stirring channels CH0..CH3. That is 24 stirring positions total. A Block is one board, not a reaction vessel. "block=all" means all six boards of the one bound LF24; it never means all serial devices. Light adjustment is WHOLE-BLOCK ONLY: there is no supported per-position light tool.
+
+PROTOCOL: Magnetic stirring uses ASCII frames such as 7E:SET:CJ:1:0:1500:E8 and 7E:REQ:CJ:1:E8. SET has NO ACK. A successful send means only command_sent=true. To confirm a target you must read a strict RES reply for the requested board with CH0..CH3 each once; target_verified=true and actual_at_target_now describe only what the just-read RES says. Actual RPM 1495 versus target 1500 is NOT confirmed actual-speed attainment. Do not claim a settled speed from one reading; actual_at_target_now is an instantaneous equality test, not a settling guarantee. block=all with ch=all is intentionally rejected because that exact broadcast was not confirmed; issue documented per-block broadcasts instead.
+
+SAFETY: Start with list_devices. Never guess a serial port. bind_device only when the user explicitly selected that port; CH340 VID is only a candidate hint. Only explicitly bound devices are used. If a device was unplugged or its USB identity changed, do not auto-retry a write. Never automatically resend a write after timeout/transport failure/outcome unknown. Read state first.
+
+LIGHT: set_block_light writes the configured register set with Modbus RTU 0x06 for the selected Block(s), requiring a byte-exact echo of every write or a valid matching exception. register_write_verified only means protocol-level register writes were acknowledged; optical_output_verified is always false. There is no light readback tool here. No stop/emergency command has been verified for this hardware; do not promise one.
+
+Guardrail limits (max rpm/value) are software settings, not firmware ratings. Ask the user/firmware documentation for the real rating. Report tool statuses and errors faithfully; never invent success or physical measurements."""
+
+
+def configure(operations: LF24Operations, settings: Settings):
+    global _ops, _settings
+    _ops = operations
+    _settings = settings
+
+
+def _tool(name, description, properties, required, readonly=False, destructive=False):
+    return types.Tool(
+        name=name,
+        description="[REAL HARDWARE] " + description,
+        inputSchema={
+            "type": "object",
+            "properties": properties,
+            "required": required,
+            "additionalProperties": False,
+        },
+        annotations=types.ToolAnnotations(
+            readOnlyHint=readonly,
+            destructiveHint=destructive,
+            idempotentHint=True,
+            openWorldHint=True,
+        ),
+    )
+
+
+def _tools():
+    settings = _settings or Settings.from_env()
+    device_id = {"type": "string", "minLength": 1, "maxLength": 32, "description": "Device ID returned by bind_device/list_devices."}
+    block = {"type": "string", "enum": ["1", "2", "3", "4", "5", "6", "all"], "description": "Control board/Block; 1..6, or all six boards of this device."}
+    return [
+        _tool("list_devices", "List explicitly bound LF24 devices, current online/offline state, and unbound CH340 candidate ports. Sends no serial commands.", {}, [], readonly=True),
+        _tool(
+            "bind_device",
+            "Bind one user-confirmed CH340 port as an LF24 after a read-only REQ validates board 1. This changes only local binding state. Do not guess the port; ask the user which port belongs to the LF24.",
+            {
+                "port": {"type": "string", "minLength": 1, "description": "Exact OS port from list_devices, e.g. COM3."},
+                "name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,31}$", "description": "Optional stable device_id; default LF24-1, LF24-2, ..."},
+            },
+            ["port"],
+        ),
+        _tool("unbind_device", "Remove a local binding and its serial handle. Sends no stop command to the instrument.", {"device_id": device_id}, ["device_id"], destructive=False),
+        _tool(
+            "read_stirring",
+            "Read real target and actual RPM for one Block or all six Blocks using REQ/RES. Read-only; sends no SET. A failure or partial read is returned with isError=true.",
+            {"device_id": device_id, "block": block}, ["device_id", "block"], readonly=True,
+        ),
+        _tool(
+            "set_stirring",
+            "Send one real ASCII SET to a bound LF24, then read the affected Block(s) to verify TARGET RPM. No ACK exists for SET. status=target_verified requires complete matching target readback; actual_at_target_now is only instantaneous actual==requested, not proof of settling. timeout/mismatch is isError=true. This can start physical stirring.",
+            {
+                "device_id": device_id,
+                "block": block,
+                "ch": {"type": "string", "enum": ["0", "1", "2", "3", "all"], "description": "Stirring channel CH0..CH3, or all four channels on each selected board."},
+                "rpm": {"type": "integer", "minimum": 0, "maximum": settings.max_rpm, "description": f"Target RPM. Current software guardrail is 0..{settings.max_rpm}, NOT a confirmed firmware rating."},
+            },
+            ["device_id", "block", "ch", "rpm"], destructive=True,
+        ),
+        _tool(
+            "set_block_light",
+            "Set LIGHT for whole Block(s) only. Issues Modbus RTU 0x06 register writes and requires a byte-exact echo for each; no per-channel light control exists. isError=true on any incomplete/failed write. register_write_verified is protocol-level only; actual optical output is NOT measured.",
+            {
+                "device_id": device_id,
+                "block": block,
+                "value": {"type": "integer", "minimum": 0, "maximum": settings.max_light_raw, "description": f"Raw light value. Current software guardrail is 0..{settings.max_light_raw}, NOT a confirmed firmware rating or physical unit."},
+            },
+            ["device_id", "block", "value"], destructive=True,
+        ),
+    ]
+
+
+APP = Server("lf24-mcp", version="0.3.0", instructions=INSTRUCTIONS)
+
+
+@APP.list_tools()
+async def list_tools():
+    return _tools()
+
+
+def _result(payload, error=False):
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=json.dumps(payload, ensure_ascii=False, indent=2))],
+        structuredContent=payload,
+        isError=error,
+    )
+
+
+@APP.call_tool(validate_input=True)
+async def call_tool(name, arguments):
+    if _ops is None:
+        raise RuntimeError("LF24 MCP operations were not configured")
+    try:
+        if name == "list_devices":
+            return _result(_ops.list_devices())
+        if name == "bind_device":
+            return _result(_ops.bind_device(arguments["port"], arguments.get("name")))
+        if name == "unbind_device":
+            return _result(_ops.unbind_device(arguments["device_id"]))
+        if name == "read_stirring":
+            payload, error = _ops.read_stirring(arguments["device_id"], arguments["block"])
+            return _result(payload, error)
+        if name == "set_stirring":
+            payload, error = _ops.set_stirring(arguments["device_id"], arguments["block"], arguments["ch"], arguments["rpm"])
+            return _result(payload, error)
+        if name == "set_block_light":
+            payload, error = _ops.set_block_light(arguments["device_id"], arguments["block"], arguments["value"])
+            return _result(payload, error)
+        raise LF24Error(f"未知工具：{name}")
+    except LF24Error as exc:
+        return _result({"ok": False, "simulation": False, "hardware_access": True, **exc.as_dict()}, True)
+    except Exception as exc:
+        return _result({
+            "ok": False,
+            "simulation": False,
+            "hardware_access": True,
+            "status": "error",
+            "error_code": "internal_error",
+            "error": str(exc),
+        }, True)
