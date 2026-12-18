@@ -14,7 +14,7 @@ from mcp.server.stdio import stdio_server
 DEVICES = ("SIM-A", "SIM-B")
 BOARDS = tuple(map(str, range(1, 7)))
 CHANNELS = ("0", "1", "2", "3")
-APP = Server("lf24-demo", version="0.1.0rc1", instructions=(
+APP = Server("lf24-demo", version="0.2.0", instructions=(
     "This is a software simulator. Never describe results as physical measurements. "
     "这是 LF24 模拟器。请明确标注模拟数据，不能连接或控制真机。"
 ))
@@ -43,7 +43,7 @@ TOOLS = [
     tool("list_devices", "List two virtual LF24 units. No USB discovery.", {}, True),
     tool("read_stirring", "Read simulated targets and idealized RPM for one board or the whole unit.",
          {"device_id": DEVICE, "block": BLOCK}, True),
-    tool("set_stirring", "Update virtual targets in the simulator only. Nothing is transmitted.",
+    tool("set_stirring", "Update virtual targets and preview the ASCII frame. Nothing is transmitted.",
          {"device_id": DEVICE, "block": BLOCK, "ch": CH,
           "rpm": {"type": "integer", "minimum": 0, "maximum": 2000,
                   "description": "Simulation limit only. Not a device rating."}}, False),
@@ -95,7 +95,7 @@ def execute(db, name, args):
         ch = args["ch"]
         slots = CHANNELS if ch == "all" else (ch,)
         value = int(args["rpm"])
-        base.update(ch=ch, rpm=value)
+        base.update(ascii_preview=f"7E:SET:CJ:{block}:{ch}:{value}:E8", ch=ch, rpm=value)
     else:
         slots, value = ("light",), int(args["value"])
         base["raw_value"] = value
@@ -119,13 +119,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--shared-demo", action="store_true",
                         help="Share virtual state across local clients for this OS account.")
-    parser.add_argument("--self-test", action="store_true", help="Verify all tools in a temporary MCP session.")
+    parser.add_argument("--self-test", action="store_true",
+                        help="Run the MCP stdio self-test in memory, then exit.")
     flags = parser.parse_args()
     if flags.self_test:
-        if not __debug__:
-            raise SystemExit("Run self-test without Python -O")
-        from .check import run
-        asyncio.run(run())
+        from .verify import main as run_self_test
+        run_self_test()
         return
     path = ":memory:"
     if flags.shared_demo:

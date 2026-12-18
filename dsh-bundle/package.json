@@ -1,0 +1,23 @@
+{
+  "name": "@local/lf24-mcp-demo",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "LF24 MCP simulator bundle for DeepSeek Harness. Virtual devices only.",
+  "exports": {
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "README.md",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

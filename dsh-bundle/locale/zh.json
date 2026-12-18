@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "LF24 MCP 模拟版",
+    "description": "添加两台虚拟 LF24 和五个 MCP 工具。只做模拟，不访问 USB 或真机。",
+    "detail": "docs/DETAIL.md"
+  }
+}

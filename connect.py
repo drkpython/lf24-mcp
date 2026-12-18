@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent
-ENV = ROOT / ".venv-lf24-demo"
+ENV = ROOT / ".venv"
 BIN = ENV / ("Scripts" if os.name == "nt" else "bin")
 EXE = str(BIN / ("lf24-demo.exe" if os.name == "nt" else "lf24-demo"))
 PYTHON = str(BIN / ("python.exe" if os.name == "nt" else "python"))
@@ -21,8 +21,6 @@ def check(cmd, **kwargs):
 
 
 def install():
-    if ENV.is_symlink() or (ENV.exists() and not (ENV / "pyvenv.cfg").is_file()):
-        raise SystemExit("请使用独立的解压目录，当前安装路径已被占用。")
     uv = shutil.which("uv")
     if uv:
         env = os.environ.copy()
@@ -33,7 +31,7 @@ def install():
         if not Path(PYTHON).is_file():
             check([sys.executable, "-m", "venv", str(ENV)])
         check([PYTHON, "-m", "pip", "install", "--disable-pip-version-check", str(ROOT)])
-    check([EXE, "--self-test"])
+    check([PYTHON, str(ROOT / "verify.py")])
 
 
 def register(client):

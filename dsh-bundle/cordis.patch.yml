@@ -1,0 +1,13 @@
+- insert:
+    - id: lf24-mcp-demo
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: lf24_demo
+        transport: stdio
+        command: uvx
+        args:
+          - --from
+          - 'git+https://github.com/drkpython/lf24-mcp.git@v0.2.0'
+          - lf24-demo
+          - --shared-demo
+        failOnStartupError: true

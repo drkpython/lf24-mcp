@@ -1,41 +1,102 @@
-# LF24 MCP · 模拟预览版
+# LF24 MCP
 
-**v0.1.0-rc.1 · 仅限模拟。** 在 Codex、Claude Code 或 DeepSeek Harness 中体验两台虚拟 LF24。每台设备有 6 个 Block、24 个磁搅位。可逐位调节磁搅，灯光只支持整 Block 调整。无需连接设备。
+**v0.2.0 · 模拟版**　让智能体用自然语言操作两台虚拟 LF24，体验 24 位磁搅与整板灯光控制。
 
-本版本不访问 USB，不包含硬件驱动。所有读数均为模拟数据。
+> [!IMPORTANT]
+> **仅用于模拟和客户端接入体验，不连接真机。** 本版本不访问 USB、串口或 CH340，不包含下位机驱动。返回的转速、灯光和 `ascii_preview` 帧都是软件模拟值，不会向仪器发送任何指令。
 
-## 让智能体安装
+## 一分钟接入
 
-把本仓库的 GitHub 链接和下面这段话发给可在本机执行命令的智能体。
+选择你正在使用的智能体，复制对应内容。**只需一次**，之后直接在聊天里说人话。
 
-> 请按该仓库 v0.1.0-rc.1 的 INSTALL.md 把 LF24 模拟版安装到当前客户端。保留其他 MCP 配置，先做自检，安装后列出虚拟设备并读回 SIM-A 的 24 个磁搅位。报告实际验证结果。
+### Codex
 
-[安装说明](INSTALL.md) 包含自动注册、手动配置、检查和卸载步骤。若智能体运行在远程容器中，请在实际需要使用 MCP 的电脑上完成本地安装。
+在终端运行：
 
-## 自己安装
+```sh
+codex mcp add lf24_demo -- uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.2.0 lf24-demo --shared-demo
+```
 
-先准备 [uv](https://docs.astral.sh/uv/getting-started/installation/) 或 Python 3.10 及以上版本。首次使用需要联网下载依赖。在仓库的 Releases 页选择 v0.1.0-rc.1，下载源代码 ZIP，完整解压到固定的位置。
+重新打开 Codex 会话，发送：
 
-- **Windows** 双击 `connect.cmd`，按菜单选择客户端。
-- **macOS / Linux** 在解压目录执行 `sh connect.sh`。
-- **只做自检** 在安装目录运行 `python connect.py test`，不会写入客户端配置。
+> 用 lf24_demo 列出虚拟设备。
 
-Codex 和 Claude Code 使用各自的命令行注册。DeepSeek Harness 选择菜单 4，按输出填写设置里的本地 MCP 项。注册后在新会话中验证。
+### Claude Code
 
-## 试一次跨板设置
+在终端运行（请保留 `"--"` 两侧的双引号）：
 
-> 用 lf24_demo 把 SIM-A 上所有 Block 的 CH1 设为 800 RPM，读回该设备所有位置。仅列出这次指令涉及的孔位，明确标注模拟结果。
+```sh
+claude mcp add --transport stdio --scope user lf24_demo "--" uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.2.0 lf24-demo --shared-demo
+```
 
-应看到 6 个位置，每张板各 1 个。SIM-B 不受影响。两款客户端在同一电脑、同一系统账号下使用 `--shared-demo` 时，可以在一个客户端写入模拟目标，在另一个客户端回读。
+新开一个 Claude Code 会话，发送：
 
-| 工具 | 用途 |
+> 用 lf24_demo 列出虚拟设备。
+
+### DeepSeek Harness
+
+新开一个会话，把这句话发给 Harness：
+
+> 请把 LF24 模拟版 MCP 安装到当前 DeepSeek Harness：读取 https://github.com/drkpython/lf24-mcp/blob/v0.2.0/INSTALL.md 的 DeepSeek Harness 步骤，保留已有插件和 MCP 配置，先自检，再确认 lf24_demo 能列出两台虚拟设备。只模拟，不接真机。
+
+安装后直接对 Harness 说“用 lf24_demo 列出虚拟设备”。仓库内含可直接安装的 Harness 配置包，详见 [INSTALL.md](INSTALL.md#deepseek-harness)。
+
+### 其他本地 stdio 客户端
+
+把下面这句发给智能体：
+
+> 请读取 https://github.com/drkpython/lf24-mcp/blob/v0.2.0/INSTALL.md，按“其他本地 stdio 客户端”一节为当前智能体安装 LF24 模拟版 MCP，保留已有配置，先自检，再用 lf24_demo 列出两台虚拟设备。只模拟，不接真机。
+
+## 安装后可以说什么
+
+用自然语言直接描述实验条件即可，不需要调用工具名或记参数。例如：
+
+> 用 lf24_demo 把 SIM-A 所有 Block 的 CH1 设为 800 RPM，再读回 SIM-A 和 SIM-B 的全部磁搅位，注明这些是模拟数据。
+
+预期结果：
+
+- `list_devices` 返回两台虚拟设备：**SIM-A**、**SIM-B**，每台 6 个 Block、24 个磁搅位。
+- SIM-A 的 6 个 CH1 为 800 RPM，其他通道为 0；SIM-B 不受影响。
+- 返回中包含 `simulation: true`、`hardware_access: false`。
+
+## 功能
+
+| 工具 | 作用 |
 |---|---|
-| `list_devices` | 列出 SIM-A 和 SIM-B |
-| `read_stirring` | 读取指定主板或整台虚拟设备的目标和模拟转速 |
-| `set_stirring` | 调整单个磁搅位、整板、跨板同通道或整机 |
-| `set_block_light` | 设置一整板或全机的模拟灯光值，传入 ch 会报错 |
-| `read_demo_lights` | 读取模拟器保存的灯光设定 |
+| `list_devices` | 列出 SIM-A、SIM-B 两台虚拟设备 |
+| `read_stirring` | 读取一个 Block 或整机的目标转速与模拟转速 |
+| `set_stirring` | 设置虚拟磁搅：单点、整板、跨板同通道或全机，返回模拟结果与 `ascii_preview` |
+| `set_block_light` | 按整 Block 设置模拟灯光原始值；传入单路 `ch` 会被拒绝 |
+| `read_demo_lights` | 读取模拟器保存的灯光值 |
 
-`device_id` 必须明确指定。主板号 `block` 取字符串 "1" 至 "6" 或 "all"，磁搅通道 `ch` 取字符串 "0" 至 "3" 或 "all"。模拟转速范围 0–2000 RPM，模拟灯光原始值范围 0–150。模拟转速瞬时等于目标值。上述设定仅用于测试软件，请勿据此推算真机参数。
+模拟范围为转速 **0–2000 RPM**、灯光原始值 **0–150**，只用于软件测试，**不是 LF24 真机量程**。所有工具都拒绝未定义的多余参数。服务以 `--shared-demo` 启动时，同一系统账号下的不同客户端共享模拟状态（`~/.lf24-mcp-demo/simulation.sqlite3`）；不带此参数时每次启动使用独立内存。
 
-[版本说明](CHANGELOG.md) · [安装、验证与卸载](INSTALL.md)
+## 前置条件与排查
+
+- 终端方式需要电脑已安装对应的 `codex` 或 `claude` 命令，以及 [`uv`](https://docs.astral.sh/uv/getting-started/installation/)（随包提供 `uvx`）。首次运行需联网下载依赖。
+- 注册后请**新开会话**；若工具未出现，按客户端提示确认信任或重新连接。
+- 想不通过智能体检查安装，可在终端运行自检：
+
+  ```sh
+  uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.2.0 lf24-demo --self-test
+  ```
+
+  正常会输出 `MCP ... | PASS | 5 tools, 2 simulated LF24s. No physical I/O.`。自检只在内存中运行，不修改共享模拟数据。
+- 不想使用终端：从 [v0.2.0 Release](https://github.com/drkpython/lf24-mcp/releases/tag/v0.2.0) 下载 `lf24-mcp-v0.2.0.zip`，解压到固定目录，Windows 双击 `connect.cmd` 按菜单操作；macOS / Linux 运行 `sh connect.sh`。需要 uv 或 Python 3.10+。完整步骤见 [INSTALL.md](INSTALL.md)。
+- 卸载：`codex mcp remove lf24_demo`、`claude mcp remove lf24_demo --scope user`；Harness 在插件或 MCP 设置中移除对应项。退出相关程序后可删除安装目录和模拟数据库。
+
+## 常见问题
+
+**MCP 是给智能体用的，还是给人用的命令行工具？**
+
+MCP 是智能体连接外部工具的协议，这个仓库是给智能体用的本地 MCP 服务。你在 Codex、Claude Code 或 Harness 里正常说人话，智能体负责调用 `lf24_demo`。上面的终端命令只是安装入口。
+
+**能在 cmd 里直接操作设备吗？**
+
+不能。直接运行 `lf24-demo` 会等待 MCP 消息，它不是带菜单或仪表盘的命令行程序。人工检查请用 `--self-test` 或 `connect.cmd` 安装菜单。
+
+**这是真机驱动吗？**
+
+不是。本版本只做模拟器与客户端接入，尚不包含真机驱动。真实 LF24 的控制边界和后续设计见 [HARDWARE.md](HARDWARE.md)。
+
+详细安装、卸载和手动配置见 [INSTALL.md](INSTALL.md)，版本记录见 [CHANGELOG.md](CHANGELOG.md)。
