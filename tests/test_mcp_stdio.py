@@ -29,29 +29,32 @@ class HardwareMcpStdioTests(unittest.TestCase):
     def test_handshake_tools_and_llm_instructions(self):
         async def check(session, init, tmp):
             self.assertEqual(init.serverInfo.name, "lf24-mcp")
-            self.assertEqual(init.serverInfo.version, "0.3.2")
+            self.assertEqual(init.serverInfo.version, "0.4.0")
             instructions = init.instructions or ""
-            for phrase in ("REAL laboratory instrument", "24 stirring positions", "CRLF", "NO ACK", "150 through 3000", "Modbus function 0x03", "register_values_verified", "outcome unknown"):
+            for phrase in ("REAL parallel photochemical reactor", "CH1..CH4", "200..3000", "CRLF", "SET has no ACK", "scan_ports", "LF24-COM3", "Modbus function 0x03", "register_values_verified", "200 ms"):
                 self.assertIn(phrase, instructions)
             listing = await session.list_tools()
-            self.assertEqual(
-                {t.name for t in listing.tools},
-                {"list_devices", "bind_device", "unbind_device", "read_stirring", "set_stirring", "read_lights", "set_lights", "set_block_light"},
-            )
+            names = {t.name for t in listing.tools}
+            self.assertEqual(names, {
+                "get_device_guide", "scan_ports", "list_devices", "bind_device", "unbind_device",
+                "get_status", "get_stirrer", "set_stirrer", "get_lights", "set_lights", "set_channel", "apply_all",
+                "read_stirring", "read_lights", "set_stirring", "set_block_light",
+            })
             by_name = {t.name: t for t in listing.tools}
             for tool in listing.tools:
                 self.assertIn("[REAL HARDWARE]", tool.description)
                 self.assertIs(tool.inputSchema["additionalProperties"], False)
             self.assertNotIn("ch", by_name["set_block_light"].inputSchema["properties"])
-            self.assertEqual(by_name["set_stirring"].inputSchema["properties"]["rpm"]["maximum"], 3000)
+            self.assertEqual(by_name["set_stirrer"].inputSchema["properties"]["rpm"]["maximum"], 3000)
             self.assertEqual(by_name["set_block_light"].inputSchema["properties"]["value"]["maximum"], 255)
-            self.assertTrue(by_name["read_stirring"].annotations.readOnlyHint)
-            self.assertTrue(by_name["set_stirring"].annotations.destructiveHint)
+            self.assertTrue(by_name["get_stirrer"].annotations.readOnlyHint)
+            self.assertTrue(by_name["set_stirrer"].annotations.destructiveHint)
             self.assertTrue(by_name["list_devices"].annotations.idempotentHint)
-            self.assertTrue(by_name["read_stirring"].annotations.idempotentHint)
-            self.assertTrue(by_name["read_lights"].annotations.idempotentHint)
+            self.assertTrue(by_name["get_stirrer"].annotations.idempotentHint)
+            self.assertTrue(by_name["get_lights"].annotations.idempotentHint)
             self.assertEqual(set(by_name["set_lights"].inputSchema["properties"]["channel"]["enum"]), {"CH1", "CH2", "CH3", "CH4", "all"})
-            for write_name in ("bind_device", "unbind_device", "set_stirring", "set_lights", "set_block_light"):
+            self.assertFalse(by_name["scan_ports"].annotations.readOnlyHint)
+            for write_name in ("bind_device", "unbind_device", "set_stirrer", "set_stirring", "set_lights", "set_block_light", "set_channel", "apply_all"):
                 self.assertFalse(by_name[write_name].annotations.idempotentHint, write_name)
 
         self.run_session(check)
@@ -69,18 +72,29 @@ class HardwareMcpStdioTests(unittest.TestCase):
 
         self.run_session(check)
 
+    def test_device_guide_is_readable_without_hardware(self):
+        async def check(session, init, tmp):
+            result = await session.call_tool("get_device_guide", {})
+            self.assertFalse(result.isError, result)
+            payload = result.structuredContent
+            self.assertEqual(payload["device"], "LF24 parallel photochemical reactor")
+            self.assertIn("CH1-CH4", payload["channels"])
+            self.assertIn("LF24-COM3", payload["ports"])
+
+        self.run_session(check)
+
     def test_unbound_device_is_refused_with_structured_error(self):
         async def check(session, init, tmp):
-            result = await session.call_tool("read_stirring", {"device_id": "LF24-1", "block": "1"})
+            result = await session.call_tool("get_stirrer", {"device_id": "LF24-1", "block": 1})
             self.assertTrue(result.isError)
             self.assertEqual(result.structuredContent["error_code"], "device_not_bound")
-            result = await session.call_tool("set_stirring", {"device_id": "LF24-1", "block": "1", "ch": "0", "rpm": 800})
+            result = await session.call_tool("set_stirrer", {"device_id": "LF24-1", "block": 1, "channel": 1, "rpm": 800})
             self.assertTrue(result.isError)
             self.assertEqual(result.structuredContent["error_code"], "device_not_bound")
 
         self.run_session(check)
 
-    def test_schema_rejects_raw_channel_light_and_unknown_fields(self):
+    def test_schema_rejects_invalid_channels_and_unknown_fields(self):
         async def check(session, init, tmp):
             result = await session.call_tool("set_block_light", {"device_id": "LF24-1", "block": "1", "value": 100, "ch": "2"})
             self.assertTrue(result.isError)
@@ -91,11 +105,20 @@ class HardwareMcpStdioTests(unittest.TestCase):
             result = await session.call_tool("set_block_light", {"device_id": "LF24-1", "block": "1", "value": 1000})
             self.assertTrue(result.isError)
             self.assertEqual(result.structuredContent["error_code"], "invalid_request")
-            result = await session.call_tool("set_stirring", {"device_id": "LF24-1", "block": "1", "ch": "0", "rpm": 1})
+            result = await session.call_tool("set_stirrer", {"device_id": "LF24-1", "block": 1, "channel": 1, "rpm": 199})
             self.assertTrue(result.isError)
             self.assertFalse(result.structuredContent["ok"])
             self.assertEqual(result.structuredContent["error_code"], "invalid_request")
-            result = await session.call_tool("set_lights", {"device_id": "LF24-1", "block": "1", "channel": "CH0", "value": 100})
+            result = await session.call_tool("set_stirrer", {"device_id": "LF24-1", "block": 1, "channel": 0, "rpm": 800})
+            self.assertTrue(result.isError)
+            self.assertEqual(result.structuredContent["error_code"], "invalid_request")
+            result = await session.call_tool("set_stirrer", {"device_id": "LF24-1", "block": 1, "channel": "CH1", "rpm": 800})
+            self.assertTrue(result.isError)
+            self.assertEqual(result.structuredContent["error_code"], "invalid_request")
+            result = await session.call_tool("set_channel", {"device_id": "LF24-1", "block": 1, "channel": 5, "rpm": 800, "brightness": 100})
+            self.assertTrue(result.isError)
+            self.assertEqual(result.structuredContent["error_code"], "invalid_request")
+            result = await session.call_tool("set_lights", {"device_id": "LF24-1", "slave": 1, "channel": "CH0", "value": 100})
             self.assertTrue(result.isError)
             self.assertEqual(result.structuredContent["error_code"], "invalid_request")
 

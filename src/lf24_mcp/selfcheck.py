@@ -20,7 +20,7 @@ def main():
     assert build_stir_set_frame("1", "all", 1500).decode() == "7E:SET:CJ:1:all:1500:E8"
     assert build_stir_set_frame("all", "all", 800).decode() == "7E:SET:CJ:all:all:800:E8"
     assert build_stir_set_frame("1", "0", 0).decode() == "7E:SET:CJ:1:0:0:E8"
-    assert build_stir_set_frame("1", "0", 150).decode() == "7E:SET:CJ:1:0:150:E8"
+    assert build_stir_set_frame("1", "0", 200).decode() == "7E:SET:CJ:1:0:200:E8"
     assert build_stir_set_frame("1", "0", 3000).decode() == "7E:SET:CJ:1:0:3000:E8"
     assert build_stir_request_frame("1") == b"7E:REQ:CJ:1:E8"
     sample = "7E:RES:1:CH0:1500:1495:CH1:800:795:CH2:0:0:CH3:2000:2000:E8"
@@ -67,7 +67,7 @@ def main():
     crc = modbus_crc16(body)
     reply = body + bytes((crc & 0xFF, crc >> 8))
     assert validate_modbus_read_response(read_request, reply, 4) == [10, 20, 250, 255]
-    for bad_rpm in (-1, 1, 149, 3001):
+    for bad_rpm in (-1, 1, 199, 3001):
         try:
             build_stir_set_frame("1", "0", bad_rpm)
         except InvalidRequestError:

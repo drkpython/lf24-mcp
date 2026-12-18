@@ -94,7 +94,7 @@ def main():
         print("参数（无）")
         print("通用 mcpServers 配置（仅适用于接受这种格式的客户端）")
         print(json.dumps({"mcpServers": {NAME: {"command": EXE}}}, indent=2, ensure_ascii=False))
-    print("请新开客户端会话，让智能体先调用 list_devices；只有用户确认串口后才 bind_device。")
+    print("请新开客户端会话，让智能体先调用 scan_ports 识别并绑定 LF24（只读扫描）；先不要写入。")
     if failed:
         raise SystemExit(1)
 

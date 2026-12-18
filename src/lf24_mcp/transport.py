@@ -27,6 +27,8 @@ from .protocol import (
 MAX_ASCII_FRAME = 4096
 ASCII_RESPONSE_PREFIX = b"7E:RES:"
 CRLF = b"\r\n"
+_PACE_LOCK = threading.Lock()
+_LAST_COMMAND_END = {}
 
 
 def port_lock_path(port, settings):
@@ -35,8 +37,23 @@ def port_lock_path(port, settings):
     return locks / f"{digest}.lock"
 
 
+def _wait_for_command_slot(port, gap):
+    key = port.casefold()
+    while True:
+        with _PACE_LOCK:
+            wait = _LAST_COMMAND_END.get(key, 0.0) + gap - time.monotonic()
+        if wait <= 0:
+            return
+        time.sleep(wait)
+
+
+def _mark_command_end(port):
+    with _PACE_LOCK:
+        _LAST_COMMAND_END[port.casefold()] = time.monotonic()
+
+
 class SerialBus:
-    """One process-lifetime serial handle with intra- and cross-process exclusion."""
+    """One serial handle for a single tool call, with explicit pacing and locking."""
 
     def __init__(self, port, settings):
         self.port = port
@@ -102,43 +119,51 @@ class SerialBus:
     def send_ascii(self, frame: bytes):
         """Send SET. There is no ACK; a successful return means only 'sent'."""
         with self._io_lock:
-            self._write_locked(frame + CRLF)
+            _wait_for_command_slot(self.port, self._settings.command_gap_s)
+            try:
+                self._write_locked(frame + CRLF)
+            finally:
+                _mark_command_end(self.port)
 
     def request_ascii(self, frame: bytes, expected_block: str):
         with self._io_lock:
-            self._write_locked(frame + CRLF)
-            deadline = time.monotonic() + self._settings.ascii_timeout_s
-            buf = bytearray()
+            _wait_for_command_slot(self.port, self._settings.command_gap_s)
             try:
-                while len(buf) < MAX_ASCII_FRAME:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    self._serial.timeout = min(0.05, remaining)
-                    waiting = getattr(self._serial, "in_waiting", 0) or 1
-                    chunk = self._serial.read(max(1, min(waiting, 256)))
-                    if not chunk:
-                        continue
-                    buf.extend(chunk)
-                    start = buf.find(ASCII_RESPONSE_PREFIX)
-                    end = buf.find(FRAME_SUFFIX, start + len(ASCII_RESPONSE_PREFIX)) if start >= 0 else -1
-                    if start >= 0 and end >= 0:
-                        raw = bytes(buf[start: end + len(FRAME_SUFFIX)])
-                        return parse_stir_response(raw, expected_block)
-            except (serial.SerialException, OSError) as exc:
-                raise TransportError(f"读取 {self.port} 失败：{exc}", possibly_sent=True) from exc
-            if not buf:
+                self._write_locked(frame + CRLF)
+                deadline = time.monotonic() + self._settings.ascii_timeout_s
+                buf = bytearray()
+                try:
+                    while len(buf) < MAX_ASCII_FRAME:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        self._serial.timeout = min(0.05, remaining)
+                        waiting = getattr(self._serial, "in_waiting", 0) or 1
+                        chunk = self._serial.read(max(1, min(waiting, 256)))
+                        if not chunk:
+                            continue
+                        buf.extend(chunk)
+                        start = buf.find(ASCII_RESPONSE_PREFIX)
+                        end = buf.find(FRAME_SUFFIX, start + len(ASCII_RESPONSE_PREFIX)) if start >= 0 else -1
+                        if start >= 0 and end >= 0:
+                            raw = bytes(buf[start: end + len(FRAME_SUFFIX)])
+                            return parse_stir_response(raw, expected_block)
+                except (serial.SerialException, OSError) as exc:
+                    raise TransportError(f"读取 {self.port} 失败：{exc}", possibly_sent=True) from exc
+                if not buf:
+                    raise ResponseTimeoutError(
+                        f"等待 LF24 Block {expected_block} 的 RES 超时（未收到字节）",
+                        port=self.port,
+                        expected_block=str(expected_block),
+                    )
                 raise ResponseTimeoutError(
-                    f"等待 LF24 Block {expected_block} 的 RES 超时（未收到字节）",
+                    f"等待 LF24 Block {expected_block} 的 RES 超时或帧尾缺失",
                     port=self.port,
                     expected_block=str(expected_block),
+                    partial_ascii=buf.decode("ascii", errors="replace"),
                 )
-            raise ResponseTimeoutError(
-                f"等待 LF24 Block {expected_block} 的 RES 超时或帧尾缺失",
-                port=self.port,
-                expected_block=str(expected_block),
-                partial_ascii=buf.decode("ascii", errors="replace"),
-            )
+            finally:
+                _mark_command_end(self.port)
 
     def _read_exact(self, size, deadline):
         buf = bytearray()
@@ -154,25 +179,29 @@ class SerialBus:
 
     def _modbus_transaction(self, frame, normal_response_length):
         with self._io_lock:
-            self._write_locked(frame)
-            deadline = time.monotonic() + self._settings.modbus_timeout_s
+            _wait_for_command_slot(self.port, self._settings.command_gap_s)
             try:
-                header = self._read_exact(2, deadline)
-                if len(header) < 2:
+                self._write_locked(frame)
+                deadline = time.monotonic() + self._settings.modbus_timeout_s
+                try:
+                    header = self._read_exact(2, deadline)
+                    if len(header) < 2:
+                        raise ResponseTimeoutError(
+                            "Modbus 响应超时（无前导字节）", port=self.port, outcome_unknown=True
+                        )
+                    rest_length = 3 if header[1] & 0x80 else normal_response_length - 2
+                    rest = self._read_exact(rest_length, deadline)
+                except (serial.SerialException, OSError) as exc:
+                    raise TransportError(f"读取 {self.port} 失败：{exc}", possibly_sent=True) from exc
+                response = header + rest
+                expected_length = 5 if header[1] & 0x80 else normal_response_length
+                if len(response) != expected_length:
                     raise ResponseTimeoutError(
-                        "Modbus 响应超时（无前导字节）", port=self.port, outcome_unknown=True
+                        "Modbus 响应不完整", port=self.port, response_hex=response.hex(" "), outcome_unknown=True
                     )
-                rest_length = 3 if header[1] & 0x80 else normal_response_length - 2
-                rest = self._read_exact(rest_length, deadline)
-            except (serial.SerialException, OSError) as exc:
-                raise TransportError(f"读取 {self.port} 失败：{exc}", possibly_sent=True) from exc
-            response = header + rest
-            expected_length = 5 if header[1] & 0x80 else normal_response_length
-            if len(response) != expected_length:
-                raise ResponseTimeoutError(
-                    "Modbus 响应不完整", port=self.port, response_hex=response.hex(" "), outcome_unknown=True
-                )
-            return response
+                return response
+            finally:
+                _mark_command_end(self.port)
 
     def modbus_write(self, frame: bytes):
         """Write one holding register and return the validated response bytes."""

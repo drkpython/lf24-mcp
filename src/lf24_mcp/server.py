@@ -14,17 +14,19 @@ from .settings import Settings
 _ops: LF24Operations | None = None
 _settings: Settings | None = None
 
-INSTRUCTIONS = """LF24 is a REAL laboratory instrument controlled over one USB-CH340 serial port at 115200 8N1. Your tool calls can change physical hardware.
+INSTRUCTIONS = """LF24 is a REAL parallel photochemical reactor controlled over one USB-CH340 serial port at 115200 8N1. Tool calls can change physical motion and light output.
 
-MODEL: One LF24 has exactly 6 control boards called Blocks (IDs "1".."6"). Each Block has 4 magnetic-stirring channels CH0..CH3. That is 24 stirring positions total. A Block is one board, not a reaction vessel. Lights use six Modbus slaves mapped Block 1..6 -> slave 1..6, each with four light channels CH1..CH4 at holding registers 0x0060..0x0063. The stirrer and lights share this same serial port. "block=all" means all six boards of the one bound LF24; it never means all serial devices.
+MODEL: 6 Blocks ("1".."6"). Each Block has one magnetic-stirrer board and one light control board. Both have four channels, publicly named CH1..CH4. For magnetic CJ frames the hardware uses CH0..CH3, so the server maps public CH1..CH4 to hardware CH0..CH3 (MCP CH1 = hardware CH0, ..., MCP CH4 = hardware CH3). Stirrer tools take numeric channel 1..4 or "all"; light tools take "CH1".."CH4" or "all". Blocks 1..6 correspond to Modbus light slaves 1..6. Stirrer and light boards share the same serial port. "all"/"all" means the one bound LF24, never every serial device.
 
-MAGNETIC STIRRING: ASCII frames on the wire end with CRLF, for example 7E:SET:CJ:1:0:1500:E8\\r\\n and 7E:REQ:CJ:1:E8\\r\\n. RPM must be 0 (stop) or an integer from 150 through 3000 inclusive. Values 1..149 are invalid. SET has NO ACK. block=all, ch=all is supported as 7E:SET:CJ:all:all:{rpm}:E8. A successful send means only command_sent=true. set_stirring then reads REQ for every affected board and strictly checks the reply is for the requested board with CH0..CH3 each exactly once; harmless boot text before a valid frame is tolerated. target_verified=true requires complete readback where every requested target equals the value sent. actual_at_target_now is only an instantaneous comparison with the just-read actual RPM, not proof of mechanical settling. Do not claim a settled speed from one reading.
+DISCOVERY / DEVICE_ID: scan_ports(probe=true) scans ALL serial ports with read-only probes (strict stirrer REQ and Modbus 0x03 read), identifies LF24 by a valid strict stirrer reply, and auto-binds it using the port name: COM3 -> device_id "LF24-COM3"; /dev/ttyUSB0 -> "LF24-ttyUSB0". A generic Modbus answer alone is not enough to auto-bind. There is NO global select_port: every hardware operation requires the explicit device_id from scan_ports/list_devices. Bindings can be removed with unbind_device. The serial port is opened per operation/tool call and closed afterward. Every command is paced at least 200 ms after the previous command ended. Registers are read back after writes; never auto-retry an unknown-outcome write.
 
-LIGHTING: read_lights uses Modbus function 0x03 to read the four raw register settings CH1..CH4. Values are 0..255, where 0 is off and 255 is the maximum setting; these are not measured optical intensity. set_lights can change one channel CH1..CH4, all four channels of the selected Block(s) with channel="all" (whole-block), or all blocks with block="all". Each function 0x06 write must have a byte-exact echo of that request; only a matching valid 0x86 exception counts as rejection. After all writes, the tool reads affected registers with 0x03 and requires status=register_values_verified (isError=false). register_write_verified is echo confirmation; register_readback_verified is register-value readback; optical_output_verified is always false because there is no photometric measurement. Partial/failed writes or failed/mismatched readback are errors.
+MAGNETIC STIRRING: ASCII frames on the wire end with CRLF, e.g. 7E:SET:CJ:1:0:1500:E8\\r\\n for Block 1 hardware CH0 (public CH1). RPM is 0 (stop) or 200..3000 inclusive; 1..199 and >3000 are rejected. SET has no ACK. Public block=all, channel=all sends hardware 7E:SET:CJ:all:all:{rpm}:E8. set_stirrer reads REQ for every affected board after SET; target_verified=true only if every requested public channel reports target equal to the requested RPM. Hardware replies use CH0..CH3; the service converts them to public CH1..CH4. Boot text before a genuine 7E:RES:...:E8 frame is tolerated, but wrong board, missing/duplicate/unknown channels or bad fields are rejected. actual_at_target_now is only an instantaneous actual==requested comparison, not mechanical settling.
 
-SAFETY: Start with list_devices. Never guess a serial port. bind_device only when the user explicitly selected that port; CH340 VID is only a candidate hint. Only explicitly bound devices are used. Users can switch a bound device or its USB identity; do not operate a replacement. The serial port is opened for each tool call and closed afterward. Never automatically resend a write after timeout/transport failure/outcome unknown. Read state first. rpm=0 is the normal stop command for targeted stirring channels; unbind/uninstall/close-port does NOT stop the instrument and no separate verified emergency-stop or reset command exists.
+LIGHTING: read_lights/get_lights use Modbus function 0x03 to read the four light registers CH1..CH4 = 0x0060..0x0063, raw values 0..255. 0 is off; 255 is the maximum setting, rated up to 5000 mW per light source (linear mW conversion is approximate, not photometric calibration). set_lights can change one CH or all four channels of selected slave(s); block/slave="all" covers six boards. Each 0x06 write must be byte-exact echo; after all writes, read back via 0x03 and require status=register_values_verified. register_write_verified is echo confirmation, register_readback_verified is register-value confirmation, optical_output_verified is always false. Any incomplete/failed write or failed/mismatched readback is isError=true.
 
-Report statuses and errors faithfully; never invent success or physical measurements. If isError=true, stop subsequent steps that depend on the failed operation."""
+COMBINED WRITES (sequential, never atomic): set_channel(device_id, block, channel, rpm, brightness) first sets and confirms that public stirrer channel, and only if confirmed sets the same-numbered light channel then reads it back. apply_all(device_id, rpm, brightness) first sets and confirms all stirrers, then all lights. If the first phase fails, the second is NOT attempted. If the second phase fails, the first phase is already done and the result is isError=true with partial evidence; it is not rolled back.
+
+SAFETY: Start with scan_ports (or list_devices if already bound). Never guess a port from a device name; auto-binding is by user-authorized read-only identification. Users may switch a bound device or USB identity; run scan_ports again to re-identify. rpm=0 is the normal stop setting for targeted stirrers; brightness 0 turns selected lights off. There is no separate verified global emergency-stop or reset command. Unbind/uninstall/close does NOT stop the instrument. Report errors faithfully and stop dependent steps after isError=true."""
 
 
 def configure(operations: LF24Operations, settings: Settings):
@@ -33,14 +35,14 @@ def configure(operations: LF24Operations, settings: Settings):
     _settings = settings
 
 
-def _tool(name, description, properties, required, readonly=False, destructive=False, idempotent=False):
+def _tool(name, description, properties, required=None, readonly=False, destructive=False, idempotent=False):
     return types.Tool(
         name=name,
         description="[REAL HARDWARE] " + description,
         inputSchema={
             "type": "object",
             "properties": properties,
-            "required": required,
+            "required": required or [],
             "additionalProperties": False,
         },
         annotations=types.ToolAnnotations(
@@ -54,66 +56,40 @@ def _tool(name, description, properties, required, readonly=False, destructive=F
 
 def _tools():
     settings = _settings or Settings.from_env()
-    device_id = {"type": "string", "minLength": 1, "maxLength": 32, "description": "Device ID returned by bind_device/list_devices."}
-    block = {"type": "string", "enum": ["1", "2", "3", "4", "5", "6", "all"], "description": "Control board/Block; 1..6, or all six boards of this device."}
+    device_id = {"type": "string", "minLength": 1, "maxLength": 32, "description": "Stable device_id from scan_ports, e.g. LF24-COM3. Required: there is no global current-port switch."}
+    block_choice = {"anyOf": [{"type": "integer", "minimum": 1, "maximum": 6}, {"type": "string", "enum": ["all"]}], "description": "Block integer 1..6, or 'all' for all six Blocks of this device."}
+    slave_choice = {"anyOf": [{"type": "integer", "minimum": 1, "maximum": 6}, {"type": "string", "enum": ["all"]}], "description": "Light Modbus slave integer 1..6 (same as Block number), or 'all'."}
+    stirrer_channel = {"anyOf": [{"type": "integer", "minimum": 1, "maximum": 4}, {"type": "string", "enum": ["all"]}], "description": "Public stirrer channel 1..4 (maps hardware CH0..CH3), or 'all'."}
+    light_channel = {"type": "string", "enum": ["CH1", "CH2", "CH3", "CH4", "all"], "description": "Light channel CH1..CH4, or all four channels on each selected slave."}
+    light_value = {"type": "integer", "minimum": 0, "maximum": settings.max_light_raw, "description": "Raw brightness 0 (off) .. 255 (maximum setting; each source rated up to 5000 mW, linear approximation only)."}
+    rpm = {"type": "integer", "minimum": 0, "maximum": settings.max_rpm, "description": f"Target RPM: 0 stops, or {settings.min_running_rpm}..{settings.max_rpm} inclusive. Values 1..{settings.min_running_rpm - 1} are rejected."}
     return [
-        _tool("list_devices", "List explicitly bound LF24 devices, current online/offline state, and unbound CH340 candidate ports. Sends no serial commands.", {}, [], readonly=True, idempotent=True),
+        _tool("get_device_guide", "Return LF24 hardware topology, channel conventions, ranges, timing, tools, workflows and safety. Text-only; no serial I/O.", {}, readonly=True, idempotent=True),
         _tool(
-            "bind_device",
-            "Bind one user-confirmed CH340 port as an LF24 after a read-only REQ validates board 1. Changes local binding state only. Do not guess the port; ask the user which port belongs to the LF24.",
-            {
-                "port": {"type": "string", "minLength": 1, "description": "Exact OS port from list_devices, e.g. COM3."},
-                "name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,31}$", "description": "Optional stable device_id; default LF24-1, LF24-2, ..."},
-            },
-            ["port"],
+            "scan_ports",
+            "List serial ports. probe=true (default) sends only read-only stirrer REQ and light Modbus 0x03 probes to every serial port, strictly identifies LF24, and auto-binds found devices by port name (COM3 -> LF24-COM3). probe=false only lists ports. No magnetic/light target is written.",
+            {"probe": {"type": "boolean", "default": True, "description": "True scans and auto-binds. False lists serial ports only, sending no frames."}},
+            idempotent=True,
         ),
-        _tool("unbind_device", "Remove a local binding. Sends no stop command to the instrument; does not stop stirring or turn off light.", {"device_id": device_id}, ["device_id"]),
-        _tool(
-            "read_stirring",
-            "Read real target and actual RPM for one Block or all six Blocks using REQ/RES. Read-only; sends no SET. Failure or partial read is returned with isError=true. The serial port is opened for this call and closed afterward.",
-            {"device_id": device_id, "block": block}, ["device_id", "block"], readonly=True, idempotent=True,
-        ),
-        _tool(
-            "set_stirring",
-            "Send one real ASCII SET (CRLF terminated) to a bound LF24, then read affected Blocks to verify TARGET RPM. SET has no ACK. rpm=0 stops; running range is 150..3000 RPM inclusive (1..149 invalid). block=all, ch=all is supported. status=target_verified requires complete matching target readback; actual_at_target_now is only instantaneous actual==requested, not proof of settling. Timeout/mismatch is isError=true. This changes physical stirring.",
-            {
-                "device_id": device_id,
-                "block": block,
-                "ch": {"type": "string", "enum": ["0", "1", "2", "3", "all"], "description": "Stirring channel CH0..CH3, or all four channels on each selected board."},
-                "rpm": {"type": "integer", "minimum": 0, "maximum": settings.max_rpm, "description": f"Target RPM: 0 to stop, or {settings.min_running_rpm}..{settings.max_rpm} inclusive to run. Values 1..{settings.min_running_rpm - 1} are invalid."},
-            },
-            ["device_id", "block", "ch", "rpm"], destructive=True,
-        ),
-        _tool(
-            "read_lights",
-            "Read the four light setting registers CH1..CH4 for one Block or all six Blocks using Modbus 0x03. Read-only. Returns raw register values 0..255; these are settings, not measured optical intensity.",
-            {"device_id": device_id, "block": block}, ["device_id", "block"], readonly=True, idempotent=True,
-        ),
-        _tool(
-            "set_lights",
-            "Set light raw values 0..255 for selected Block(s). channel=CH1..CH4 writes one channel; channel='all' writes all four registers of each selected board to the same value (whole-block). Each Modbus 0x06 write requires a byte-exact echo, then all four registers of affected boards are read back with 0x03; only status=register_values_verified with isError=false is success. This changes physical light. optical_output_verified is always false (no photometric calibration).",
-            {
-                "device_id": device_id,
-                "block": block,
-                "channel": {"type": "string", "enum": ["CH1", "CH2", "CH3", "CH4", "all"], "description": "Light channel CH1..CH4, or all four channels on each selected board."},
-                "value": {"type": "integer", "minimum": 0, "maximum": settings.max_light_raw, "description": f"Raw light value {0}..{settings.max_light_raw}. This is the confirmed setting range, not a physical unit."},
-            },
-            ["device_id", "block", "channel", "value"], destructive=True,
-        ),
-        _tool(
-            "set_block_light",
-            "Convenience for whole-Block lighting only: sets CH1..CH4 of each selected Block to the same value; equivalent to set_lights with channel='all'. Writes are echo-checked and read back via 0x03. Actual optical output is not measured.",
-            {
-                "device_id": device_id,
-                "block": block,
-                "value": {"type": "integer", "minimum": 0, "maximum": settings.max_light_raw, "description": f"Raw light value {0}..{settings.max_light_raw}."},
-            },
-            ["device_id", "block", "value"], destructive=True,
-        ),
+        _tool("list_devices", "Show saved device bindings and unbound CH340 candidate ports without sending any serial command.", {}, readonly=True, idempotent=True),
+        _tool("bind_device", "Manually bind one user-confirmed port after a strict read-only REQ Block 1 validation. Prefer scan_ports auto-binding; explicit device_id is still required for all hardware tools.", {"port": {"type": "string", "minLength": 1}, "name": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,31}$"}}, ["port"]),
+        _tool("unbind_device", "Remove a saved binding. Sends no stop command; does not stop stirring or turn lights off.", {"device_id": device_id}, ["device_id"]),
+        _tool("get_status", "Read all six Blocks: stirrer target/actual RPM and light register values. Read-only. Any partial/failed subsystem is returned with isError=true.", {"device_id": device_id}, ["device_id"], readonly=True, idempotent=True),
+        _tool("get_stirrer", "Read stirrer target and actual RPM for one Block or all Blocks. Public channels are CH1..CH4. Any failed block makes isError=true.", {"device_id": device_id, "block": block_choice}, ["device_id"], readonly=True, idempotent=True),
+        _tool("set_stirrer", "Set real magnetic stirrer target RPM for block (1..6/all), public channel (1..4/all), then verify target by strict readback. RPM is 0 (stop) or 200..3000. SET has no ACK. target_verified=true only when all requested targets read back equal. This changes physical rotation.", {"device_id": device_id, "block": block_choice, "channel": stirrer_channel, "rpm": rpm}, ["device_id", "block", "channel", "rpm"], destructive=True),
+        _tool("get_lights", "Read four light registers CH1..CH4 for one slave or all six using Modbus 0x03. Raw 0..255 settings, not photometric measurement.", {"device_id": device_id, "slave": slave_choice}, ["device_id"], readonly=True, idempotent=True),
+        _tool("set_lights", "Set light raw value 0..255 for selected slave(s): CH1..CH4 single channel, or channel='all' to write all four registers of each selected board to the same value. Each 0x06 write must echo exactly, then all affected registers are read back with 0x03; only register_values_verified is success. Changes physical light.", {"device_id": device_id, "slave": slave_choice, "channel": light_channel, "value": light_value}, ["device_id", "slave", "channel", "value"], destructive=True),
+        _tool("set_channel", "Set one Block and public channel (1..4): first set/confirm stirrer RPM (0 or 200..3000), then only if confirmed set/confirm same-numbered light brightness. If stirrer fails lights are not written; if light fails afterwards the stirrer change remains and isError=true. Changes physical motion and light.", {"device_id": device_id, "block": {"type": "integer", "minimum": 1, "maximum": 6}, "channel": {"type": "integer", "minimum": 1, "maximum": 4}, "rpm": rpm, "brightness": light_value}, ["device_id", "block", "channel", "rpm", "brightness"], destructive=True),
+        _tool("apply_all", "Set every stirrer to rpm (0 or 200..3000), confirm target, then set every light to brightness 0..255 and confirm readback. If stirrer phase fails lights are not touched; later light failure leaves stirrers applied and returns isError=true. Changes whole machine.", {"device_id": device_id, "rpm": rpm, "brightness": light_value}, ["device_id", "rpm", "brightness"], destructive=True),
+        # Compatibility aliases from v0.3.x. Canonical names above are preferred.
+        _tool("read_stirring", "Compatibility alias for get_stirrer.", {"device_id": device_id, "block": {"type": "string", "enum": ["1", "2", "3", "4", "5", "6", "all"]}}, ["device_id", "block"], readonly=True, idempotent=True),
+        _tool("read_lights", "Compatibility alias for get_lights.", {"device_id": device_id, "block": {"type": "string", "enum": ["1", "2", "3", "4", "5", "6", "all"]}}, ["device_id", "block"], readonly=True, idempotent=True),
+        _tool("set_stirring", "Compatibility alias for set_stirrer using legacy hardware-style ch '0'..'3' or 'all'. Prefer set_stirrer(channel=1..4).", {"device_id": device_id, "block": {"type": "string", "enum": ["1", "2", "3", "4", "5", "6", "all"]}, "ch": {"type": "string", "enum": ["0", "1", "2", "3", "all"]}, "rpm": rpm}, ["device_id", "block", "ch", "rpm"], destructive=True),
+        _tool("set_block_light", "Compatibility convenience: set all four light channels of selected Block(s) to the same raw value 0..255, with echo and 0x03 readback verification.", {"device_id": device_id, "block": {"type": "string", "enum": ["1", "2", "3", "4", "5", "6", "all"]}, "value": light_value}, ["device_id", "block", "value"], destructive=True),
     ]
 
 
-APP = Server("lf24-mcp", version="0.3.2", instructions=INSTRUCTIONS)
+APP = Server("lf24-mcp", version="0.4.0", instructions=INSTRUCTIONS)
 
 
 @APP.list_tools()
@@ -127,6 +103,10 @@ def _result(payload, error=False):
         structuredContent=payload,
         isError=error,
     )
+
+
+def _choice(value):
+    return "all" if value == "all" else str(value)
 
 
 @APP.call_tool(validate_input=False)
@@ -149,23 +129,39 @@ async def call_tool(name, arguments):
             "error": first.message, "path": list(first.absolute_path), "tool": name,
         }, True)
     try:
+        if name == "get_device_guide":
+            return _result(_ops.get_device_guide())
+        if name == "scan_ports":
+            return _result(_ops.scan_ports(arguments.get("probe", True)))
         if name == "list_devices":
             return _result(_ops.list_devices())
         if name == "bind_device":
             return _result(_ops.bind_device(arguments["port"], arguments.get("name")))
         if name == "unbind_device":
             return _result(_ops.unbind_device(arguments["device_id"]))
-        if name == "read_stirring":
-            payload, error = _ops.read_stirring(arguments["device_id"], arguments["block"])
+        if name == "get_status":
+            payload, error = _ops.get_status(arguments["device_id"])
+            return _result(payload, error)
+        if name in ("get_stirrer", "read_stirring"):
+            payload, error = _ops.get_stirrer(arguments["device_id"], _choice(arguments.get("block", "all")))
+            return _result(payload, error)
+        if name == "set_stirrer":
+            payload, error = _ops.set_stirrer(arguments["device_id"], _choice(arguments["block"]), arguments["channel"], arguments["rpm"])
             return _result(payload, error)
         if name == "set_stirring":
             payload, error = _ops.set_stirring(arguments["device_id"], arguments["block"], arguments["ch"], arguments["rpm"])
             return _result(payload, error)
-        if name == "read_lights":
-            payload, error = _ops.read_lights(arguments["device_id"], arguments["block"])
+        if name in ("get_lights", "read_lights"):
+            payload, error = _ops.get_lights(arguments["device_id"], _choice(arguments.get("slave", arguments.get("block", "all"))))
             return _result(payload, error)
         if name == "set_lights":
-            payload, error = _ops.set_lights(arguments["device_id"], arguments["block"], arguments["channel"], arguments["value"])
+            payload, error = _ops.set_lights(arguments["device_id"], _choice(arguments["slave"]), arguments["channel"], arguments["value"])
+            return _result(payload, error)
+        if name == "set_channel":
+            payload, error = _ops.set_channel(arguments["device_id"], arguments["block"], arguments["channel"], arguments["rpm"], arguments["brightness"])
+            return _result(payload, error)
+        if name == "apply_all":
+            payload, error = _ops.apply_all(arguments["device_id"], arguments["rpm"], arguments["brightness"])
             return _result(payload, error)
         if name == "set_block_light":
             payload, error = _ops.set_block_light(arguments["device_id"], arguments["block"], arguments["value"])

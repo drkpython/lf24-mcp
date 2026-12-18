@@ -15,6 +15,7 @@ from lf24_mcp.errors import (
     TransportError,
 )
 from lf24_mcp.settings import Settings
+import lf24_mcp.transport as transport_module
 from lf24_mcp.transport import SerialBus
 from lf24_mcp.protocol import build_modbus_read_holding, modbus_crc16
 
@@ -62,8 +63,10 @@ class TransportTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(prefix="lf24-transport-test-")
         self.settings = Settings(
-            state_dir=Path(self.tmp.name), ascii_timeout_s=0.15, modbus_timeout_s=0.08, readback_delay_s=0
+            state_dir=Path(self.tmp.name), ascii_timeout_s=0.15, modbus_timeout_s=0.08,
+            readback_delay_s=0, command_gap_s=0.0,
         )
+        transport_module._LAST_COMMAND_END.clear()
         FakeSerial.replies = []
         self.patcher = patch("lf24_mcp.transport.serial.Serial", FakeSerial)
         self.fake_serial_cls = self.patcher.start()
@@ -106,6 +109,19 @@ class TransportTests(unittest.TestCase):
         self.bus.send_ascii(b"7E:SET:CJ:1:0:1500:E8")
         self.assertLess(time.monotonic() - started, 0.1)
         self.assertEqual(self.bus._serial.tx, [b"7E:SET:CJ:1:0:1500:E8\r\n"])
+
+    def test_consecutive_commands_are_paced(self):
+        from dataclasses import replace
+        self.bus.close()
+        transport_module._LAST_COMMAND_END.clear()
+        self.bus = SerialBus("COM-TEST", replace(self.settings, command_gap_s=0.05))
+        started = time.monotonic()
+        self.bus.send_ascii(b"7E:SET:CJ:1:0:800:E8")
+        first_end = time.monotonic()
+        self.bus.send_ascii(b"7E:SET:CJ:1:0:800:E8")
+        second_end = time.monotonic()
+        self.assertGreaterEqual(second_end - started, 0.05)
+        self.assertGreaterEqual(second_end - first_end, 0.045)
 
     def test_write_error_marks_possibly_sent(self):
         self.bus._serial.write_error = OSError("gone")

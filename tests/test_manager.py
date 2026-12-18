@@ -12,8 +12,9 @@ from lf24_mcp.errors import (
     DeviceNotFoundError,
     DeviceOfflineError,
     InvalidRequestError,
+    ResponseTimeoutError,
 )
-from lf24_mcp.manager import DeviceManager
+from lf24_mcp.manager import DeviceManager, _auto_device_id
 from lf24_mcp.protocol import STIR_CHANNELS
 from lf24_mcp.settings import Settings
 from lf24_mcp.transport import port_lock_path
@@ -35,11 +36,14 @@ def stir_block(block):
 
 class RecordingBus:
     instances = []
+    behavior = {}
 
     def __init__(self, port, settings):
         self.port = port
         self.closed = False
         self.requests = []
+        self.light_reads = []
+        self.cfg = self.__class__.behavior.get(port, {})
         self.__class__.instances.append(self)
 
     @property
@@ -48,7 +52,15 @@ class RecordingBus:
 
     def request_ascii(self, frame, expected_block):
         self.requests.append((frame, expected_block))
+        if not self.cfg.get("stir", True):
+            raise ResponseTimeoutError("stir probe timeout")
         return stir_block(expected_block)
+
+    def modbus_read_holding(self, frame, count):
+        self.light_reads.append(frame)
+        if not self.cfg.get("light", True):
+            raise ResponseTimeoutError("light probe timeout")
+        return [0, 0, 0, 0]
 
     def close(self):
         self.closed = True
@@ -59,6 +71,7 @@ class ManagerTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="lf24-manager-test-")
         self.settings = Settings(state_dir=Path(self.tmp.name), readback_delay_s=0)
         RecordingBus.instances = []
+        RecordingBus.behavior = {}
         self.ports = [port_info()]
         self.patcher = patch("lf24_mcp.manager.SerialBus", RecordingBus)
         self.patcher.start()
@@ -78,14 +91,10 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(RecordingBus.instances, [])
         self.assertFalse((Path(self.tmp.name) / "devices.json").exists())
 
-    def test_bind_validates_ch340_then_probes_read_only_and_closes(self):
+    def test_bind_validates_present_port_then_probes_read_only_and_closes(self):
         with self.assertRaises(DeviceNotFoundError):
             self.manager.bind_device("COM9")
-        self.ports = [port_info(device="COM4", vid=0x0403)]
-        with self.assertRaises(InvalidRequestError):
-            self.manager.bind_device("COM4")
         self.assertEqual(RecordingBus.instances, [])
-        self.ports = [port_info()]
         result = self.bind()
         self.assertEqual(result["device_id"], "LF24-1")
         self.assertEqual(len(result["probe_block1"]), 4)
@@ -94,6 +103,51 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(RecordingBus.instances[0].requests, [(b"7E:REQ:CJ:1:E8", "1")])
         self.assertIn("LF24-1", self.manager._registry["devices"])
         self.assertTrue((Path(self.tmp.name) / "devices.json").exists())
+
+    def test_auto_device_id_uses_port_name(self):
+        self.assertEqual(_auto_device_id("COM3"), "LF24-COM3")
+        self.assertEqual(_auto_device_id("/dev/ttyUSB0"), "LF24-ttyUSB0")
+
+    def test_scan_all_ports_identifies_strictly_and_autobinds_by_com(self):
+        self.ports = [
+            port_info(device="COM1", vid=None, pid=None, serial_number=None, location=None),
+            port_info(device="COM3"),
+            port_info(device="COM5", vid=0x1A86, serial_number="MODBUS-ONLY"),
+        ]
+        RecordingBus.behavior = {
+            "COM1": {"stir": False, "light": False},
+            "COM3": {"stir": True, "light": True},
+            "COM5": {"stir": False, "light": True},
+        }
+        result = self.manager.scan_ports(probe=True)
+        self.assertEqual(result["auto_bound"], ["LF24-COM3"])
+        rows = {row["port"]: row for row in result["ports"]}
+        self.assertEqual(rows["COM1"]["device_id"], None)
+        self.assertEqual(rows["COM3"]["device_id"], "LF24-COM3")
+        self.assertTrue(rows["COM3"]["probe"]["lf24"])
+        self.assertEqual(rows["COM5"]["device_id"], None)
+        self.assertTrue(rows["COM5"]["probe"]["light_only_candidate"])
+        self.assertFalse(rows["COM5"]["probe"]["lf24"])
+        self.assertEqual(list(self.manager._registry["devices"]), ["LF24-COM3"])
+        self.assertEqual(self.manager._registry["devices"]["LF24-COM3"]["port"], "COM3")
+        self.assertEqual(len(RecordingBus.instances), 3)
+        self.assertTrue(all(bus.closed for bus in RecordingBus.instances))
+        self.assertEqual([r for bus in RecordingBus.instances for r in bus.requests], [(b"7E:REQ:CJ:1:E8", "1")] * 3)
+
+    def test_scan_probe_false_never_opens_serial(self):
+        result = self.manager.scan_ports(probe=False)
+        self.assertEqual(result["ports"][0]["port"], "COM3")
+        self.assertEqual(result["auto_bound"], [])
+        self.assertEqual(RecordingBus.instances, [])
+        self.assertEqual(self.manager._registry["devices"], {})
+
+    def test_scan_migrates_old_manual_binding_to_com_name(self):
+        self.manager.bind_device("COM3", "OLD-NAME")
+        result = self.manager.scan_ports(probe=True)
+        self.assertEqual(result["auto_bound"], ["LF24-COM3"])
+        self.assertEqual(set(self.manager._registry["devices"]), {"LF24-COM3"})
+        with self.manager.open_bus("LF24-COM3") as bus:
+            self.assertTrue(bus.is_open)
 
     def test_bind_refuses_duplicate_or_bad_name(self):
         self.bind()

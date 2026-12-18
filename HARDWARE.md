@@ -1,96 +1,95 @@
-# LF24 硬件模型与协议
+# LF24 硬件模型、协议与工具约定
 
-这份文档是 LF24 MCP v0.3.2 的技术说明。MCP 初始化的 instructions 和工具描述包含同一套规则的智能体版本。协议依据：工程师提供的 `serial_ctl.py`、`lf24_light.py` 和 `lf24-mcp` bundle，以及设备负责人确认的量程/映射。
+LF24 MCP v0.4.0 的技术说明。MCP 初始化 `instructions`、工具描述、[AGENTS.md](AGENTS.md) 和本文使用同一套规则。协议依据设备工程师的 `serial_ctl.py`、`lf24_light.py` 与 [DominicQin/LF24-MCP](https://github.com/DominicQin/LF24-MCP) 最新版，以及设备负责人确认的量程与多设备绑定方案。
 
-## 物理模型
+## 一、物理模型
 
-- LF24 是一台并联光化学反应器。磁搅和光源两个子系统**共用同一条 USB-CH340 串口**，串口参数 **115200 8N1**。RS-485 方向由硬件自动处理，软件不操作方向脚。
-- 磁搅有 6 张控制主板，称为 Block 1..6；每板 4 个磁搅通道 CH0..CH3，共 24 个位置。Block 是实际控制板，不是软件虚拟组。
-- 光源有 6 个 Modbus RTU 从站，对应 Block/slave 1..6。每个从站有 4 路灯光 **CH1..CH4**，保持寄存器 `0x0060..0x0063`，原始值 0–255（0 关、255 最大）。
-- 一台 LF24 对应一个 USB 串口；USB HUB 上多台表现为多个串口。`block="all"` 只指当前绑定的这一台 LF24，不跨设备。
+- LF24 是并联光化学反应器，磁搅和光源共用同一条 USB-CH340 串口：**115200 8N1**。RS-485 方向由硬件自动处理。
+- **6 个 Block（1–6）**。每个 Block 包含 **1 块磁搅板 + 1 块光源控制板**。
+- 两种板都有 4 个通道。**所有面向智能体的通道统一叫 CH1–CH4**。
+  - 光源 Modbus：`CH1..CH4` 对应保持寄存器 `0x0060..0x0063`。
+  - 磁搅板底层 CJ 协议使用 `CH0..CH3`；MCP 转换：`MCP CH1 = 硬件 CH0`、`CH2=CH1`、`CH3=CH2`、`CH4=CH3`。
+- 对磁搅工具：`channel` 参数是**整数 1..4 或字符串 `all`**；对灯光工具：`channel` 是**字符串 `"CH1".."CH4"` 或 `"all"`**。这是两套协议各自的参数约定，不混用。
+- 光源从站号 = Block 号（1..6）；每个从站四路独立灯光。每路额定最大约 **5000 mW**，255 级，`0` 关、`255` 等于满功率设定。线性换算每级约19.6mW只是估算，不是光功率计校准。
+- 一台 LF24 对应一个串口；USB HUB 上多台就是多个串口。**所有工具都显式带 `device_id`，没有全局“当前串口”。**
 
-## 磁搅 ASCII 协议
+## 二、自动扫描与设备 ID
 
-线上每一帧都必须以 **CRLF** 结束：`7E:...:E8\r\n`。代码里的 builder 返回不含换行的可读帧，由串口层统一追加 `\r\n`；工具结果的 `sent_frame` 展示帧内容，`wire_bytes_hex` 给出真实线上字节（包括 `0d 0a`）。
+- `scan_ports(probe=true)` 默认扫描**所有可见串口**（不只 CH340）：
+  1. 每个端口只发送只读探测：`7E:REQ:CJ:1:E8\r\n` 和 Modbus `0x03` 读从站 1 的 `0x0060..0x0063`。**不发送 SET/0x06 写。**
+  2. 严格解析磁搅 RES（板号/四通道完整性/数值等）；有合法 CJ RES 才把该口识别为 LF24。仅返回通用 Modbus 数据不算 LF24，只标 `light_only_candidate`，不自动绑定。
+  3. 识别成功后按端口名生成 ID 并保存：`COM3 → LF24-COM3`；Linux `/dev/ttyUSB0 → LF24-ttyUSB0`。重复扫描会复用它；旧的名字（如 v0.3 的 `LF24-1`）若对应同端口/同指纹，会被迁移成新的端口名 ID。
+  4. 同一 COM 换了一台 LF24 时，重新 `scan_ports` 会按端口名重新绑定新的 USB 指纹。软件层无法在无硬件唯一序列号时区分“同一物理机的两个板子互换 COM 号”；**ID 跟 COM 名称走**，这是软件方案的边界。
+- `scan_ports(probe=false)` 只列端口，不发任何帧、不绑定。
+- `list_devices` 只看已保存绑定和未绑定 CH340 候选，不发串口帧。
+- `bind_device(port,name)` 可手动绑定用户指定端口，只做一次严格只读 REQ；`unbind_device(device_id)` 只删本机绑定，不发停止指令。
+- 每次读写前重新枚举并核对绑定指纹。USB 身份比较对称，缺少稳定字段不会当通配；COM 改名/同口换机要重新扫描或绑定。
+- 串口在同一调用内用线程锁+跨进程文件锁独占；每次工具调用打开，结束就关闭，空闲 MCP 不占用 COM。绑定文件 `devices.json` 独立跨进程锁、原子写入。并发调用可能得到 `port_busy`/`registry_busy`，不会交错写入。
 
-| 用途 | 命令内容（线上末尾还有 `\r\n`） |
+## 三、磁搅 CJ ASCII
+
+线上每帧以 **CRLF** 结束：`...:E8\r\n`。`sent_frame` 给人看可读帧，`wire_bytes_hex` 含 `0d 0a`。
+
+| 用途 | 硬件命令（末尾还有 CRLF） |
 |---|---|
-| 单点设为 1500 RPM | `7E:SET:CJ:1:0:1500:E8` |
-| 所有 Block 的 CH1 设为 800 RPM | `7E:SET:CJ:all:1:800:E8` |
-| Block 1 四个通道都设为 1500 RPM | `7E:SET:CJ:1:all:1500:E8` |
-| 全部 6 张板 × 4 个通道都设为 800 RPM | `7E:SET:CJ:all:all:800:E8` |
-| 读 Block 1 | `7E:REQ:CJ:1:E8` |
-| 正常 RES 示例 | `7E:RES:1:CH0:1500:1495:CH1:800:795:CH2:0:0:CH3:2000:2000:E8` |
+| 设 Block1 的公共 CH1（硬件 CH0）1500 | `7E:SET:CJ:1:0:1500:E8` |
+| 设所有 Block 的公共 CH2（硬件 CH1）800 | `7E:SET:CJ:all:1:800:E8` |
+| Block1 全部硬件通道 1500 | `7E:SET:CJ:1:all:1500:E8` |
+| 全部 Block×全部通道 800 | `7E:SET:CJ:all:all:800:E8` |
+| 读 Block1 | `7E:REQ:CJ:1:E8` |
+| RES 示例 | `7E:RES:1:CH0:1500:1495:CH1:800:795:CH2:0:0:CH3:2000:2000:E8` |
 
-### RPM 范围
+- **RPM 范围：0（停机）或 200–3000 RPM（含端点）；1–199 和大于3000 拒绝。** 采用工程师最新仓库的200下限（v0.3.x 的150已废弃）。
+- RES 底层通道键 CH0..CH3，工具输出映射为 `channel: "CH1".."CH4"`。1500/1495说明目标确认和实际速度不同。
+- `SET` **无 ACK**。`set_stirrer`/`set_stirring` 写一帧 SET 后发 REQ 回读：`command_sent=true` 仅表示发出；全部请求通道目标匹配才 `status="target_verified"`、`target_verified=true`、`isError=false`。`actual_at_target_now`只是该次实际值等于目标的瞬时判断，不是稳定时间/容差保证。
+- 回包前允许有启动杂讯（如 `AT32F421 FreeModbus RTU ... System Ready!`）：在最多4096字节缓冲区寻找 `7E:RES:` 到 `:E8`，取真正帧。帧内仍严格：16字段、请求板号相同、CH0..CH3各恰好一次（可任意顺序）、TGT/RPM非负十进制。串板/缺/重/未知/截断都拒绝。
+- 超时/目标不一致/发送部分未知分别 `sent_unverified`/`target_mismatch`/`outcome_unknown`，均 `ok=false`、`isError=true`，不会自动重发。`rpm=0` 是常用停机设定；没有另外验证的全局急停。
 
-- **0 = 停机。**
-- **150–3000 RPM = 运行范围，含端点。**
-- **1–149 和大于 3000 不接受。** 在打开串口前由参数校验拒绝。
-- 工程师参考 bundle 中 `MAX_RPM=10000` 是未校准的宽松值；这里按设备负责人确认的 3000 上限和 150 最低运行转速执行。
+## 四、光源 Modbus RTU
 
-RES 中每通道 `TGT` 是目标 RPM，`RPM` 是实际回读 RPM。1500/1495 说明目标确认和实际到速是不同状态。
+- **`0x03` 读保持寄存器**：从站读取起始 `0x0060` 连续4个寄存器（8字节数据）。完整正常响应13字节；核对长度、CRC、从站、功能码0x03、byte count=8。请求示例 `01 03 00 60 00 04 44 17`。异常只接受匹配从站、功能码0x83、合法CRC的5字节帧。
+- **`0x06` 写单个保持寄存器**：示例从站1/CH2(`0x0061`)=150：`01 06 00 61 00 96 58 7A`。正常响应必须与本次8字节请求逐字节相同；只接受匹配的合法0x86异常。
+- CRC16/Modbus初值0xFFFF、多项式0xA001、低字节在线；写示例CRC=0x7A58，读请求CRC=0x1744。
+- `get_lights(device_id,slave=1..6/"all")` 用0x03读取并返回每从站 `{"CH1":..,"CH2":..,"CH3":..,"CH4":..}`。
+- `set_lights(device_id,slave,channel,value=0..255)`：`channel="CH1".."CH4"`单路，`channel="all"`写该从站四个寄存器同值；`slave="all"`作用于六从站。每写0x06精确回显，全部成功后0x03回读，本次写的目标通道均等于请求值才 `status="register_values_verified"`、`ok=true`、`isError=false`。回显确认 `register_write_verified`，回读确认 `register_readback_verified`；`optical_output_verified`永远false，因为没有光功率计测量。
+- 写失败/超时立即停后续并标记 partial/outcome_unknown/failed；回显成功但回读不等 `readback_mismatch`，回读缺失 `readback_failed`，都 `isError=true`。不会自动重发。
 
-### 发送、读回与状态
+## 五、串口节拍
 
-`SET` **没有 ACK**。`set_stirring` 固定顺序：
+- **相邻两条串口指令至少间隔200 ms**。传输层记录每条命令结束的单调时间，下一条命令发送前自动等待；SET/REQ/Modbus读写全部适用。
+- 默认超时 `LF24_ASCII_TIMEOUT=1.5s`、`LF24_MODBUS_TIMEOUT=0.8s`；`LF24_READBACK_DELAY=0.25s`为额外 SET→回读等待（实际至少也满足200ms）。`LF24_STATE_DIR`默认 `~/.lf24-mcp`。
+- 每次工具调用打开串口，完成一次事务后关闭；一次调用内多步（如扫描、整机写完再读）保持同一打开句柄直到调用结束。
 
-1. 校验输入，打开已绑定且身份相符的串口。
-2. 发一帧 `SET...E8\r\n` 并 flush；此时仅 `command_sent=true`。
-3. 不重发 SET。等待 `LF24_READBACK_DELAY`（默认 0.25 秒）后，对受影响的每张板发 `REQ...E8\r\n`；`all/all` 是单帧设置后逐板回读。
-4. 串口可能混入板子启动文字（例如 `AT32F421 FreeModbus RTU ... System Ready!`）。接收层在最多 4096 字节缓冲中寻找真正的 `7E:RES:` 起点和 `:E8` 终点；前导杂讯被忽略，**RES 本身仍严格校验**：16 个字段、板号等于请求板、CH0–CH3 各恰好一次（不依赖排列顺序）、TGT/RPM 是非负十进制整数。串板、缺项、重复、未知通道、截断仍拒绝。
-5. 所有预期位置的回读目标等于请求值时：`status="target_verified"`、`target_verified=true`、`isError=false`。`actual_at_target_now` 只表示本次读到的实际值恰好等于请求 RPM，是瞬时比较，不是机械稳态保证；不虚构容差或稳定时间。
-6. 目标不一致 → `target_mismatch`；发送成功但回读缺失、超时或串口错误 → `sent_unverified`；发送阶段可能已发出一部分 → `outcome_unknown`。都是 `ok=false`、`isError=true`。超时、错板或错误回显不会自动重发。
+## 六、对外工具（v0.4.0，方案A）
 
-`REQ` 仅支持单板。`read_stirring(block="all")` 由封装层执行六次单板 REQ；任一项失败保留已读数据并返回失败。
+标准工具名向工程师习惯对齐，但**所有设备相关工具必须有 `device_id`**：
 
-## 灯光 Modbus RTU
+| 工具 | 作用 |
+|---|---|
+| `get_device_guide()` | 只读文本说明：拓扑、通道、范围、节拍、工具、流程、安全 |
+| `scan_ports(probe=true)` | 扫描全部串口；只读探测+严格识别，自动按端口名绑定。probe=false只列端口 |
+| `list_devices()` | 查看已保存绑定，不发串口帧 |
+| `bind_device(port,name?)` / `unbind_device(device_id)` | 手动绑定/删绑定；不写仪器状态 |
+| `get_status(device_id)` | 读全机磁搅+灯光；任一子系统失败则整体 isError=true |
+| `get_stirrer(device_id,block=1..6/"all")` | 读数；输出公共 CH1..CH4 |
+| `set_stirrer(device_id,block,channel=1..4/"all",rpm)` | 设磁搅目标并严格回读；`all/all`合法 |
+| `get_lights(device_id,slave=1..6/"all")` | 0x03读四路灯光寄存器 |
+| `set_lights(device_id,slave,channel=CH1..4/"all",value=0..255)` | 写单路或整板灯，0x06回显+0x03回读 |
+| `set_channel(device_id,block,channel=1..4,rpm,brightness)` | 先磁搅确认，成功才写同编号灯并回读；否则灯不碰 |
+| `apply_all(device_id,rpm,brightness)` | 先全磁搅确认，成功才全灯写入并回读；否则灯不碰 |
 
-两个功能码均由工程师脚本确认：
+旧版兼容别名：`read_stirring`→`get_stirrer`，`read_lights`→`get_lights`；`set_stirring`仍只接受旧式硬件 `ch="0".."3"/"all"`并映射到公共 CH1..CH4；`set_block_light`仍是整板灯别名。新代码应使用标准名。
 
-- **`0x03` 读保持寄存器**：读某从站从 `0x0060` 起连续 3 个保持寄存器（4 个灯通道）。请求 `01 03 00 60 00 04 44 17`（CRC 低字节在前）；正常响应 13 字节：slave、03、byte count 08、8 字节数据、2 字节 CRC。必须核对从站、功能码、字节数、长度和 CRC；异常只接受匹配从站的 `0x83` 合法异常帧。
-- **`0x06` 写单个保持寄存器**：示例写从站 1/CH2（寄存器 `0x0061`）=150：
-  ```text
-  01 06 00 61 00 96 58 7A
-  ```
-  正常响应必须与本次 8 字节请求逐字节相同；异常只接受从站匹配、`0x86`、CRC 合法。错寄存器/值/功能码/旧回显/坏 CRC 都不是成功。
-- CRC-16/Modbus：初值 `0xFFFF`、多项式 `0xA001`，线上低字节在前。示例写 CRC=`0x7A58`，帧尾 `58 7A`；读请求 CRC=`0x1744`，帧尾 `44 17`。
+### 组合写入不是原子事务
 
-### 通道、Block 与写入语义
+- `set_channel`：先完整执行磁搅设置和回读；失败或未确认 → `status="stirrer_not_verified"`, `light_attempted=false`，绝不写灯。磁搅成功后才写同Block同编号灯并回读；若灯失败 → `status="light_failed_after_stirrer"`, `ok=false`, `isError=true`；此前磁搅已生效，**不回滚**。
+- `apply_all`：先全机磁搅设置并确认；失败 → `status="stirrers_not_verified"`, `light_attempted=false`。成功后才全灯写入回读；灯失败 → `status="lights_failed_after_stirrers"`, `isError=true`，磁搅保持已设置状态。
+- 返回值都保存两阶段完整结果，调用方在看 `isError=true` 后必须停止依赖步骤；不能把第一阶段成功宣传为整机成功。
 
-- **Block 1..6 ↔ Modbus 从站 1..6**。
-- 每个从站四个独立灯通道：`CH1=0x0060`、`CH2=0x0061`、`CH3=0x0062`、`CH4=0x0063`；原始值范围 **0–255**。
-- `read_lights(device_id, block)` 使用 `0x03` 读一个或全部六个从站的四路寄存器，返回每路实际设定值。这是寄存器设定回读，不是光强计/photometric measurement。
-- `set_lights(device_id, block, channel, value)`：
-  - `channel="CH1".."CH4"`：只写选定通道的单个寄存器；可配合 `block="all"` 写六个从站的同一通道。
-  - `channel="all"` 且 `block` 为单板：整 Block 调光，四个寄存器都写同一个值。
-  - `block="all", channel="all"`：全部 24 路灯写同一个值。
-  - `set_block_light(device_id, block, value)` 是 `channel="all"` 的便捷别名，只做整 Block 调光。
-- 顺序执行每次 `0x06` 写并核对本次精确回显；任一写入失败/超时立即停止后续写入，保留已完成列表、失败项与 `outcome_unknown`。
-- 全部写回显成功后，用 `0x03` 读回每个受影响从站的四个寄存器，核对本次写入的通道值是否等于请求值。
-  - 全部匹配：`status="register_values_verified"`、`ok=true`、`isError=false`；`register_write_verified=true`、`register_readback_verified=true`。
-  - 回显成功但回读不一致 → `readback_mismatch`、`ok=false`、`isError=true`。
-  - 回显成功但回读超时/缺失 → `readback_failed`、`ok=false`、`isError=true`；不会自动重发写入。
-- `optical_output_verified` **始终为 false**：寄存器回读/回显只证明设定值，不证明实际 LED 光强、波长、均匀性或稳定状态；本服务没有光强计测量。
+## 七、安全边界
 
-## 串口生命周期、超时与锁
-
-- **每次工具调用打开串口、完成整次事务、随后关闭。** 空闲的 MCP 进程不长期占用 COM3；工程师的脚本或其它授权工具在调用间隙可以使用同一串口。一次调用内的多步 SET+回读或多寄存器写+回读保持同一个打开句柄。
-- `LF24_ASCII_TIMEOUT` 默认 **1.5 秒**；`LF24_MODBUS_TIMEOUT` 默认 **0.8 秒**；`LF24_READBACK_DELAY` 默认 **0.25 秒**；`LF24_STATE_DIR` 默认 `~/.lf24-mcp`。这些是通讯时序/本地状态设置。
-- 每串口在单次调用期间持线程锁+跨进程文件锁；不同调用或进程不会交错写同一串口。获取不到的进程返回 `port_busy`/`registry_busy`，不会并发访问。文件锁在跨线程关闭时能正确释放。
-- 超时、回显错误、身份变化不会自动重发结果未知的写入；先只读检查。
-
-## 设备发现、绑定与身份
-
-- 只有用户明确绑定过的端口才能读/写。`list_devices` 只枚举端口、匹配绑定指纹，不发串口指令。
-- `bind_device(port, name)` 只针对用户指定端口；先确认 USB 厂商为 WCH/CH340（`VID=0x1A86` 只是候选线索，不是 LF24 证书），然后只发一次只读 `REQ Block 1`（带 CRLF），收到严格合法四通道 RES 才保存绑定，不改目标/灯光。
-- 绑定保存 VID、PID、USB serial number、location。身份比较对称：绑定时某字段为空，之后出现非空不同值也算身份变化，不当通配符。只有 serial 与 location 绑定/当前都非空且相符，才允许 COM 改名后重新关联；缺少任一稳定字段时 COM 改名需重新绑定。
-- 每次调用前重读绑定文件并枚举端口。拔出、身份变化或 I/O 异常不会向替代设备发指令。
-- 绑定文件 `devices.json` 用独立跨进程锁串行修改，每次操作在锁内重读磁盘、原子写入（fsync+replace）；保存失败不把未保存状态当成功。另一进程删除绑定后，旧进程下一次调用重新读取并拒绝。若外部程序持有端口 guard，`unbind_device` 返回 `port_busy`，不会假称解绑成功。
-
-## 停止与边界
-
-- `rpm=0` 是已确认的磁搅停机设定，仍走正常 SET + 回读目标确认；`0` 灯光为关闭，写入后回读确认。没有单独验证的全局急停/复位命令。
-- `unbind_device`、退出客户端、卸载只关闭本机句柄，不发送停止指令；磁搅可能继续转，灯可能保持最后设置。实际安全停机由实验室流程负责。
-- 没有任意帧/原始串口工具；没有自动写入重试。MCP 写工具不是幂等操作，annotations 中 `idempotentHint=false`。
-- 真实仪器的长时间转速稳定、启动噪声频率、断路/复位后的物理行为按具体仪器和实验室规程验收。
+- 写入会改变真实物理动作和光源。用户明确确认目标后才可写；不得自动把估算 mW 当作光功率计测量。
+- 没有任意帧/原始串口工具；没有自动写入重试；写/绑定/解绑 annotations `idempotentHint=false`。
+- 自动扫描仅发送只读 REQ/0x03，不发写；但用户应知道它会访问所有串口。仅返回 Modbus 数据的端口不会被当作已确认 LF24。
+- `rpm=0`/亮灯0只在指定通道/灯上执行正常写入并回读；`unbind_device`、卸载、关闭句柄不是停止指令，设备可能保持最后状态。实验室仍需实体急停/断电流程。
+- 本机没有真实 CH340/LF24，离线测试与真实 CLI 注册不能替代实际硬件验收；真机输出或时序如有不同，保存原始交互并与工程师对照更新。

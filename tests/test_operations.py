@@ -2,8 +2,10 @@ from contextlib import contextmanager
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from lf24_mcp.errors import (
+    DeviceOfflineError,
     FrameError,
     InvalidRequestError,
     ModbusExceptionError,
@@ -183,11 +185,11 @@ class OperationsTests(unittest.TestCase):
         self.assertTrue(payload["target_verified"])
 
     def test_stirring_speed_range_rejected_before_serial(self):
-        for rpm in (-1, 1, 149, 3001):
+        for rpm in (-1, 1, 199, 3001):
             with self.assertRaises(InvalidRequestError):
                 self.ops.set_stirring("LF24-1", "1", "0", rpm)
         self.assertEqual(self.bus.sent, [])
-        for rpm in (0, 150, 3000):
+        for rpm in (0, 200, 3000):
             self.bus.read_target = rpm
             self.bus.read_actual = rpm
             payload, error = self.ops.set_stirring("LF24-1", "1", "0", rpm)
@@ -307,6 +309,131 @@ class OperationsTests(unittest.TestCase):
             with self.assertRaises(InvalidRequestError):
                 self.ops.set_lights("LF24-1", "1", channel, value)
         self.assertEqual(self.bus.modbus, [])
+        self.assertEqual(self.manager.opened, 0)
+
+    def test_canonical_get_stirrer_returns_public_ch1_to_ch4_labels(self):
+        payload, error = self.ops.get_stirrer("LF24-1", "all")
+        self.assertFalse(error, payload)
+        self.assertEqual(len(payload["positions"]), 24)
+        self.assertEqual([p["channel"] for p in payload["positions"][:4]], ["CH1", "CH2", "CH3", "CH4"])
+        self.assertNotIn("ch", payload["positions"][0])
+
+    def test_canonical_set_stirrer_numeric_channel_maps_to_hardware_zero_based(self):
+        payload, error = self.ops.set_stirrer("LF24-1", "1", 2, 800)
+        self.assertFalse(error, payload)
+        # Public CH2 is the second hardware channel; raw CJ uses index 1.
+        self.assertEqual(self.bus.sent, [b"7E:SET:CJ:1:1:800:E8"])
+        self.assertEqual(payload["requested"], {"block": "1", "channel": 2, "rpm": 800})
+        self.assertEqual(payload["hardware_frame_channel"], "1")
+        self.assertEqual(len(payload["positions"]), 1)
+        self.assertEqual(payload["positions"][0]["channel"], "CH2")
+        self.assertEqual(payload["status"], "target_verified")
+
+    def test_set_stirrer_rejects_bad_channel_before_serial(self):
+        for channel in (0, 5, "CH1", True, -1):
+            with self.assertRaises(InvalidRequestError):
+                self.ops.set_stirrer("LF24-1", "1", channel, 800)
+        self.assertEqual(self.bus.sent, [])
+        self.assertEqual(self.manager.opened, 0)
+
+    def test_get_status_combines_stirrer_and_light_reads(self):
+        payload, error = self.ops.get_status("LF24-1")
+        self.assertFalse(error, payload)
+        self.assertEqual(payload["status"], "read_ok")
+        self.assertEqual(len(payload["stirrer"]["positions"]), 24)
+        self.assertEqual(len(payload["lights"]["blocks"]), 6)
+        self.assertEqual((self.manager.opened, self.manager.closed), (2, 2))
+
+    def test_get_status_partial_is_error(self):
+        self.bus.fail_read_slave = 2
+        payload, error = self.ops.get_status("LF24-1")
+        self.assertTrue(error)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["status"], "partial")
+        self.assertTrue(payload["lights"]["ok"] is False)
+
+    def test_set_channel_sets_stirrer_confirms_then_sets_same_numbered_light(self):
+        payload, error = self.ops.set_channel("LF24-1", 1, 2, 800, 150)
+        self.assertFalse(error, payload)
+        self.assertEqual(self.bus.sent, [b"7E:SET:CJ:1:1:800:E8"])
+        self.assertEqual(self.bus.modbus, [build_modbus_write_register(1, 0x0061, 150)])
+        self.assertEqual(payload["status"], "channel_verified")
+        self.assertTrue(payload["stirrer"]["target_verified"])
+        self.assertTrue(payload["lights"]["register_readback_verified"])
+        self.assertFalse(payload["lights"]["optical_output_verified"])
+
+    def test_set_channel_invalid_brightness_never_starts_stirrer(self):
+        with self.assertRaises(InvalidRequestError):
+            self.ops.set_channel("LF24-1", 1, 2, 800, 256)
+        self.assertEqual(self.bus.sent, [])
+        self.assertEqual(self.bus.modbus, [])
+        self.assertEqual(self.manager.opened, 0)
+
+    def test_set_channel_stirrer_failure_does_not_touch_light(self):
+        self.bus.read_target = 0
+        payload, error = self.ops.set_channel("LF24-1", 1, 2, 800, 150)
+        self.assertTrue(error)
+        self.assertEqual(payload["status"], "stirrer_not_verified")
+        self.assertFalse(payload["light_attempted"])
+        self.assertIsNone(payload["lights"])
+        self.assertEqual(self.bus.modbus, [])
+
+    def test_set_channel_light_failure_keeps_confirmed_stirrer_and_is_error(self):
+        self.bus.fail_read_slave = 1
+        payload, error = self.ops.set_channel("LF24-1", 1, 2, 800, 150)
+        self.assertTrue(error)
+        self.assertEqual(payload["status"], "light_failed_after_stirrer")
+        self.assertTrue(payload["light_attempted"])
+        self.assertTrue(payload["stirrer"]["target_verified"])
+        self.assertFalse(payload["lights"]["ok"])
+        self.assertEqual(len(self.bus.sent), 1)
+        self.assertEqual(len(self.bus.modbus), 1)
+
+    def test_set_channel_second_phase_unplug_keeps_first_phase_error_evidence(self):
+        with patch.object(self.ops, "set_lights", side_effect=DeviceOfflineError("unplugged", device_id="LF24-1")):
+            payload, error = self.ops.set_channel("LF24-1", 1, 2, 800, 150)
+        self.assertTrue(error)
+        self.assertEqual(payload["status"], "light_failed_after_stirrer")
+        self.assertTrue(payload["stirrer"]["target_verified"])
+        self.assertEqual(payload["lights"]["error_code"], "device_offline")
+
+    def test_apply_all_sets_and_confirms_stirrers_then_all_lights(self):
+        payload, error = self.ops.apply_all("LF24-1", 800, 123)
+        self.assertFalse(error, payload)
+        self.assertEqual(payload["status"], "machine_verified")
+        self.assertEqual(self.bus.sent, [b"7E:SET:CJ:all:all:800:E8"])
+        self.assertEqual(len(self.bus.modbus), 24)
+        self.assertTrue(payload["stirrer"]["target_verified"])
+        self.assertTrue(payload["lights"]["register_readback_verified"])
+
+    def test_apply_all_stirrer_failure_does_not_touch_lights(self):
+        self.bus.read_target = 0
+        payload, error = self.ops.apply_all("LF24-1", 800, 123)
+        self.assertTrue(error)
+        self.assertEqual(payload["status"], "stirrers_not_verified")
+        self.assertFalse(payload["light_attempted"])
+        self.assertEqual(self.bus.modbus, [])
+
+    def test_apply_all_invalid_brightness_rejected_before_any_write(self):
+        with self.assertRaises(InvalidRequestError):
+            self.ops.apply_all("LF24-1", 800, 256)
+        self.assertEqual(self.bus.sent, [])
+        self.assertEqual(self.bus.modbus, [])
+        self.assertEqual(self.manager.opened, 0)
+
+    def test_apply_all_light_failure_after_confirmed_stirrers_is_partial_error(self):
+        self.bus.fail_read_slave = 3
+        payload, error = self.ops.apply_all("LF24-1", 800, 123)
+        self.assertTrue(error)
+        self.assertEqual(payload["status"], "lights_failed_after_stirrers")
+        self.assertTrue(payload["stirrer"]["target_verified"])
+        self.assertFalse(payload["lights"]["ok"])
+        self.assertEqual(len(self.bus.modbus), 24)
+
+    def test_device_guide_is_pure_text_without_serial(self):
+        payload = self.ops.get_device_guide()
+        self.assertEqual(payload["device"], "LF24 parallel photochemical reactor")
+        self.assertIn("LF24-COM3", payload["ports"])
         self.assertEqual(self.manager.opened, 0)
 
 

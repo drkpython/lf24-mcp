@@ -1,5 +1,18 @@
 # 更新记录
 
+## v0.4.0
+
+整合工程师最新 [DominicQin/LF24-MCP](https://github.com/DominicQin/LF24-MCP) 的硬件事实与工具习惯，同时保留我们的严格校验、显式设备身份和失败可见。
+
+- **物理模型**：每个 Block = 1 块磁搅板 + 1 块光源板，两种板都4通道；对外通道统一为 CH1–CH4。磁搅输入 `channel=1..4`（或 `all`），底层 CJ 帧自动换成 CH0–CH3；灯光输入字符串 `"CH1".."CH4"`（或 `"all"`）。输出 stirrer 的 `channel` 统一 `"CH1".."CH4"`。
+- **磁搅量程**：0 停机，运行 **200–3000 RPM**，1–199 拒绝（替换 v0.3.x 的150下限）。
+- **节拍**：相邻串口指令至少间隔200ms，传输层对 SET/REQ/Modbus读写统一等待。
+- **多设备软件识别**：`scan_ports(probe=true)` 扫描全部串口，只发只读 REQ/Modbus0x03；只有严格合法磁搅 RES 才算 LF24，通用 Modbus 响应仅作候选不自动绑定。识别成功后按端口名自动绑定：`COM3 → LF24-COM3`，`/dev/ttyUSB0 → LF24-ttyUSB0`；重复扫描复用，旧手动绑定同端口/同指纹可迁移。`probe=false`只列端口不发帧。没有全局 select_port，所有工具仍需显式 device_id。
+- **工具名方案A**：新增/对齐 `get_device_guide`、`scan_ports`、`get_status`、`get_stirrer`、`set_stirrer`、`get_lights`、`set_lights`（slave参数）、`set_channel`、`apply_all`；保留我们的 `list_devices/bind_device/unbind_device` 及 v0.3 兼容别名。
+- **组合写入**：`set_channel`/`apply_all` 分阶段：磁搅目标先全部确认，成功才写灯；磁搅失败完全不碰灯。后一步灯失败返回 isError=true 并保留已生效的磁搅，不回滚、不假称整机成功。
+- **灯光说明**：每路额定最大约5000mW、255满功率设定；线性每级约19.6mW只是估算，不是光功率计测量。
+- 测试更新到90项（工作树源码，fake serial），新增扫描识别/仅Modbus不自绑、COM-ID生成、迁移旧绑定、200ms节拍、公共通道映射、get_status、set_channel/apply_all分阶段成功与失败等。
+
 ## v0.3.2
 
 按设备工程师提供的 `serial_ctl.py`、`lf24_light.py` 与 `lf24-mcp` 参考实现补齐真实协议：

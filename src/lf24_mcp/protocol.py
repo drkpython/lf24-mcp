@@ -40,7 +40,7 @@ def _check_rpm(rpm, min_running_rpm, max_rpm):
         raise InvalidRequestError(f"rpm={rpm} 不合法：0 为停机，运行范围是 {min_running_rpm}..{max_rpm} RPM（含端点）。")
 
 
-def build_stir_set_frame(block, ch, rpm, max_rpm=3000, min_running_rpm=150):
+def build_stir_set_frame(block, ch, rpm, max_rpm=3000, min_running_rpm=200):
     """Return one confirmed ASCII SET frame, including the all/all broadcast."""
     _check_block(block, allow_all=True)
     _check_ch(ch, allow_all=True)

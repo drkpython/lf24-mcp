@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import replace
 import json
 import os
 import re
@@ -20,7 +21,7 @@ from .errors import (
     InvalidRequestError,
     RegistryBusyError,
 )
-from .protocol import CH340_VID, build_stir_request_frame
+from .protocol import CH340_VID, build_modbus_read_holding, build_stir_request_frame
 from .transport import SerialBus, port_lock_path
 
 _NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{0,31}$")
@@ -60,6 +61,18 @@ def _fingerprint(info):
         "serial_number": _optional_text(info.serial_number),
         "location": _optional_text(info.location),
     }
+
+
+def _auto_device_id(port):
+    base = re.split(r"[\\/]", port.strip())[-1]
+    cleaned = re.sub(r"[^A-Za-z0-9_-]", "-", base).strip("-") or "PORT"
+    if not cleaned[0].isalpha():
+        cleaned = "PORT-" + cleaned
+    return ("LF24-" + cleaned)[:32].rstrip("-_")
+
+
+def _error_summary(exc):
+    return {"error_code": getattr(exc, "code", type(exc).__name__), "error": str(exc)}
 
 
 def _matches(binding, info):
@@ -145,6 +158,123 @@ class DeviceManager:
     def close_all(self):
         """No persistent handles: every open_bus call closes before returning."""
 
+    def _probe_port(self, info):
+        result = {"stirrer": False, "light": False, "lf24": False, "errors": []}
+        probe_settings = replace(
+            self.settings,
+            ascii_timeout_s=min(self.settings.ascii_timeout_s, 0.6),
+            modbus_timeout_s=min(self.settings.modbus_timeout_s, 0.4),
+            readback_delay_s=0.0,
+        )
+        try:
+            bus = SerialBus(info.device, probe_settings)
+        except Exception as exc:
+            result["errors"].append({"phase": "open", **_error_summary(exc)})
+            return result
+        try:
+            try:
+                bus.request_ascii(build_stir_request_frame("1"), "1")
+                result["stirrer"] = True
+            except Exception as exc:
+                result["errors"].append({"phase": "stirrer_probe", **_error_summary(exc)})
+            try:
+                bus.modbus_read_holding(build_modbus_read_holding(1, 0x0060, 4), 4)
+                result["light"] = True
+            except Exception as exc:
+                result["errors"].append({"phase": "light_probe", **_error_summary(exc)})
+        finally:
+            bus.close()
+        # Only the structured magnetic-stirrer reply is distinctive enough to
+        # identify an LF24 automatically. A generic Modbus answer alone is not.
+        result["lf24"] = result["stirrer"]
+        result["light_only_candidate"] = result["light"] and not result["stirrer"]
+        return result
+
+    def scan_ports(self, probe=True):
+        with self._lock:
+            ports = self._ports()
+            with self._registry_guard():
+                self._reload()
+                existing_by_port = {
+                    _normalize_port(binding["port"]): device_id
+                    for device_id, binding in self._registry["devices"].items()
+                }
+            rows = []
+            found = []
+            for info in ports:
+                row = {
+                    "port": info.device,
+                    "description": info.description or "",
+                    "hwid": info.hwid or "",
+                    "manufacturer": info.manufacturer or "",
+                    "product": info.product or "",
+                    "serial_number": info.serial_number,
+                    "location": info.location,
+                    "existing_device_id": existing_by_port.get(_normalize_port(info.device)),
+                }
+                if probe:
+                    probe_result = self._probe_port(info)
+                    row["probe"] = probe_result
+                    row["lf24"] = probe_result["lf24"]
+                    if probe_result["lf24"]:
+                        found.append((info, probe_result))
+                rows.append(row)
+            if not probe:
+                return {"ports": rows, "auto_bound": [], "unchanged_bindings": sorted(existing_by_port.values())}
+
+            updated = None
+            bound_rows = {}
+            with self._registry_guard():
+                self._reload()
+                devices = dict(self._registry["devices"])
+                removed_ids = []
+                for info, _probe_result in found:
+                    normalized = _normalize_port(info.device)
+                    for device_id, binding in list(devices.items()):
+                        if _normalize_port(binding["port"]) == normalized or _matches(binding, info):
+                            removed_ids.append(device_id)
+                            devices.pop(device_id, None)
+                    desired = _auto_device_id(info.device)
+                    if desired in devices:
+                        removed_ids.append(desired)
+                        devices.pop(desired, None)
+                    devices[desired] = {
+                        "port": info.device,
+                        "fingerprint": _fingerprint(info),
+                        "auto_by_port": True,
+                    }
+                    bound_rows[normalized] = desired
+                updated_devices = sorted(devices)
+                changed = bool(found) and (
+                    devices != self._registry["devices"] or bound_rows != {}
+                )
+                if changed:
+                    candidate_registry = {"version": self._registry["version"], "devices": devices}
+                    self._write_registry(candidate_registry)
+                    self._registry = candidate_registry
+                else:
+                    # Auto-binding by discovered port is the intended result;
+                    # if an identical binding already exists no disk write is needed.
+                    self._registry = candidate_registry if changed else self._registry
+                # If nothing was newly written, existing rows still know their ID.
+                for row in rows:
+                    normalized = _normalize_port(row["port"])
+                    if normalized in bound_rows:
+                        row["device_id"] = bound_rows[normalized]
+                        row["auto_bound"] = True
+                    elif row.get("existing_device_id"):
+                        row["device_id"] = row["existing_device_id"]
+                        row["auto_bound"] = False
+                    else:
+                        row["device_id"] = None
+                    row.pop("existing_device_id", None)
+                return {
+                    "ports": rows,
+                    "auto_bound": sorted(bound_rows.values()),
+                    "removed_old_ids": sorted(set(removed_ids) - set(bound_rows.values())),
+                    "unchanged_bindings": updated_devices,
+                }
+
     def list_devices(self):
         with self._lock:
             with self._registry_guard():
@@ -194,11 +324,6 @@ class DeviceManager:
                     raise DeviceNotFoundError(
                         f"没有找到串口 {port}。可先调用 list_devices 查看当前端口；绑定前不会向设备发送指令。",
                         port=port,
-                    )
-                if not _is_ch340_candidate(info):
-                    raise InvalidRequestError(
-                        f"{info.device} 的 USB 厂商不是 WCH/CH340 候选（VID={_port_summary(info)['vid']}），拒绝绑定。",
-                        port=info.device,
                     )
                 if name is None:
                     index = 1

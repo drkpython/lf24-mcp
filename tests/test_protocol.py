@@ -30,7 +30,7 @@ class ProtocolTests(unittest.TestCase):
 
     def test_stir_limits_and_confirmed_all_all(self):
         self.assertEqual(build_stir_set_frame("all", "all", 800), b"7E:SET:CJ:all:all:800:E8")
-        for args in (("0", "0", 0), ("7", "0", 1), ("1", "4", 1), ("1", "0", -1), ("1", "0", 1), ("1", "0", 149), ("1", "0", 3001)):
+        for args in (("0", "0", 0), ("7", "0", 1), ("1", "4", 1), ("1", "0", -1), ("1", "0", 1), ("1", "0", 199), ("1", "0", 3001)):
             with self.assertRaises(InvalidRequestError):
                 build_stir_set_frame(*args)
         with self.assertRaises(InvalidRequestError):

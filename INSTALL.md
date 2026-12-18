@@ -1,6 +1,6 @@
 # LF24 MCP 安装指南
 
-适用版本：**v0.3.2**。MCP 服务名 `lf24`，程序 `lf24-mcp`。安装、自检和列举端口不会写仪器。
+适用版本：**v0.4.0**。MCP 服务名 `lf24`，程序 `lf24-mcp`。安装、自检和列举端口不会写仪器。
 
 ## 准备
 
@@ -13,7 +13,7 @@
 终端运行：
 
 ```sh
-codex mcp add lf24 -- uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.3.2 lf24-mcp
+codex mcp add lf24 -- uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.0 lf24-mcp
 ```
 
 新开 Codex 会话，对智能体说：
@@ -27,7 +27,7 @@ codex mcp add lf24 -- uvx --from git+https://github.com/drkpython/lf24-mcp.git@v
 终端运行（保留 `"--"` 两侧双引号，PowerShell、CMD 和 bash 都使用这个写法）：
 
 ```sh
-claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.3.2 lf24-mcp
+claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.0 lf24-mcp
 ```
 
 新开会话，同样先用 `list_devices` 枚举。`claude mcp get lf24` 可核对；未受信任目录可能显示尚未检查，以新会话的实际工具调用为准。
@@ -36,23 +36,23 @@ claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://g
 
 ### 对 Harness 说
 
-> 请把 LF24 MCP 安装到当前 DeepSeek Harness：读取 https://github.com/drkpython/lf24-mcp/blob/v0.3.2/INSTALL.md 的 DeepSeek Harness 步骤，保留已有插件和 MCP 配置，先做离线自检，再确认 lf24 工具可用。不要自动给任何串口发写指令。
+> 请把 LF24 MCP 安装到当前 DeepSeek Harness：读取 https://github.com/drkpython/lf24-mcp/blob/v0.4.0/INSTALL.md 的 DeepSeek Harness 步骤，保留已有插件和 MCP 配置，先做离线自检，再确认 lf24 工具可用。不要自动给任何串口发写指令。
 
 ### 智能体安装步骤
 
 仓库为 DeepSeek Harness 准备了只做配置的 [dsh-bundle](dsh-bundle/README.md)：插入一个名为 `lf24` 的本地 stdio MCP 服务，以 `uvx` 启动固定版本 `lf24-mcp`。它没有后台程序、没有构建脚本、不自动设置串口。
 
-1. 选择用户可长期保留的目录，把仓库 `v0.3.2` 标签克隆或解压到那里；不要覆盖已有项目。
+1. 选择用户可长期保留的目录，把仓库 `v0.4.0` 标签克隆或解压到那里；不要覆盖已有项目。
 2. 确认 `uvx` 可用，先运行离线协议自检：
 
    ```sh
-   uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.3.2 lf24-mcp --self-test
+   uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.0 lf24-mcp --self-test
    ```
 
-   它只验证离线组帧、CRC、回包解析，**不打开真实串口，不是硬件验收**。安装完成后再用 `list_devices` 发现端口。
+   它只验证离线组帧、CRC、回包解析，**不打开真实串口，不是硬件验收**。安装完成后由用户触发 `scan_ports` 只读扫描。
 3. 如果 Harness 版本提供插件安装工具，使用其官方方式安装本地 `dsh-bundle` 目录，路径必须是本机绝对路径。若只提供人工界面，在 Harness 的插件页添加本地插件并选择这个目录。DeepSeek Harness Desktop 的 profile 由应用管理，不要手工覆盖设置文件。
-4. 按客户端正常流程完成需要的确认，然后新开会话，确认可调用 `mcp__lf24__list_devices`。若无法安装或工具没有出现，报告实际错误，不修改用户信任策略。
-5. 告诉用户下一步由他们确认串口。**不要自动调用写入工具、不要自动绑定任何候选端口。**
+4. 按客户端正常流程完成需要的确认，然后新开会话，确认可调用 `mcp__lf24__scan_ports` / `mcp__lf24__get_device_guide`。若无法安装或工具没有出现，报告实际错误，不修改用户信任策略。
+5. 告诉用户下一步先调用 `scan_ports(probe=true)`：只读探测所有串口，严格识别 LF24 后按端口名自动绑定（COM3→LF24-COM3）。**不要在安装过程中自动写入磁搅或灯光。**
 
 ### 手动备用：在设置中新增本地 MCP
 
@@ -63,7 +63,7 @@ claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://g
 | 名称 | `lf24` |
 | 传输 | `stdio` |
 | 命令 | `uvx` |
-| 参数（依次） | `--from`、`git+https://github.com/drkpython/lf24-mcp.git@v0.3.2`、`lf24-mcp` |
+| 参数（依次） | `--from`、`git+https://github.com/drkpython/lf24-mcp.git@v0.4.0`、`lf24-mcp` |
 
 旧式直接声明 `@deepseek-ai/dsh-mcp-client` 的等价片段：
 
@@ -76,7 +76,7 @@ claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://g
     command: uvx
     args:
       - --from
-      - git+https://github.com/drkpython/lf24-mcp.git@v0.3.2
+      - git+https://github.com/drkpython/lf24-mcp.git@v0.4.0
       - lf24-mcp
     failOnStartupError: true
 ```
@@ -86,10 +86,10 @@ claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://g
 先运行离线自检：
 
 ```sh
-uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.3.2 lf24-mcp --self-test
+uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.0 lf24-mcp --self-test
 ```
 
-按客户端文档添加本地 stdio 服务：名称 `lf24`，命令 `uvx`，参数依次为 `--from`、`git+https://github.com/drkpython/lf24-mcp.git@v0.3.2`、`lf24-mcp`。以下 `mcpServers` JSON 只是一种常见格式，不适用于所有客户端，也不要整段覆盖已有服务器：
+按客户端文档添加本地 stdio 服务：名称 `lf24`，命令 `uvx`，参数依次为 `--from`、`git+https://github.com/drkpython/lf24-mcp.git@v0.4.0`、`lf24-mcp`。以下 `mcpServers` JSON 只是一种常见格式，不适用于所有客户端，也不要整段覆盖已有服务器：
 
 ```json
 {
@@ -98,7 +98,7 @@ uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.3.2 lf24-mcp --self-
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/drkpython/lf24-mcp.git@v0.3.2",
+        "git+https://github.com/drkpython/lf24-mcp.git@v0.4.0",
         "lf24-mcp"
       ]
     }
@@ -108,17 +108,17 @@ uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.3.2 lf24-mcp --self-
 
 ## 没有 uvx：下载 ZIP 本地安装
 
-1. 从 [v0.3.2 Release](https://github.com/drkpython/lf24-mcp/releases/tag/v0.3.2) 下载 `lf24-mcp-v0.3.2.zip`，完整解压到固定的新目录。需要 Python 3.10+（含 venv、pip）或 uv。
+1. 从 [v0.4.0 Release](https://github.com/drkpython/lf24-mcp/releases/tag/v0.4.0) 下载 `lf24-mcp-v0.4.0.zip`，完整解压到固定的新目录。需要 Python 3.10+（含 venv、pip）或 uv。
 2. Windows 双击 `connect.cmd`，macOS/Linux 在目录中运行 `sh connect.sh`。菜单 1 注册 Codex，2 注册 Claude Code，4 显示 DeepSeek Harness 配置，6 只做安装与离线协议自检。
 3. 也可在安装目录运行 `python connect.py codex|claude|deepseek|generic|test`。安装器先构建 `.venv` 并运行离线自检；不会打开串口或写仪器。
 4. DeepSeek Harness 的配置包安装或手动设置见上一节。
 
 ## 首次硬件验收（只读开始）
 
-1. 在新会话对智能体说“用 lf24 列出已绑定设备和可用串口”。检查 `unbound_candidate_ports`。
-2. 用户确认具体 COM 口后说“把 COM3 绑定为 LF24-1”。`bind_device` 只发送一次 `REQ Block 1`，严格收到四个通道合法回包才保存绑定。
-3. 说“读取 LF24-1 全部六个 Block 的磁搅数据”。确认 24 个位置、目标值和实际值都有返回；读取错误或部分缺失时应失败，不继续写入。
-4. 设备范围已确认：磁搅 `rpm=0` 为停机，运行范围 150–3000 RPM（1–149 不接受）；灯光原始值 0–255，可单写 `CH1..CH4` 或 `channel="all"` 整板/整机。Block 1..6 依次对应 Modbus 从站 1..6，灯通道寄存器 `0x0060..0x0063`。磁搅 ASCII 命令线上以 CRLF 结束，允许回包前有板子启动文字；灯光支持 `0x03` 回读四路寄存器。通讯时序和本地状态可用环境变量调整：
+1. 新会话对智能体说“用 lf24 扫描串口，找到并绑定 LF24。先不要写入”。智能体调用 `scan_ports(probe=true)`：扫描**所有**串口，只发只读 REQ/Modbus0x03，不发任何写指令。
+2. 看返回的 `auto_bound` 和每个端口的 `device_id`。COM3 上合法识别的 LF24 会自动成为 `LF24-COM3`（Linux `/dev/ttyUSB0 → LF24-ttyUSB0`）。仅返回普通 Modbus 数据不会自动绑定。
+3. 说“读取 LF24-COM3 的全部状态”。`get_status(device_id="LF24-COM3")` 只读全机磁搅+灯光；磁搅24位，每通道公共名称 CH1–CH4（底层 CJ CH0–CH3 已换算），灯光六从站四路寄存器。任何读取错误或部分缺失返回 `isError=true`，不继续写入。
+4. 设备范围：磁搅 `rpm=0` 为停机，运行范围 **200–3000 RPM**（1–199 不接受）；灯光原始值 0–255，可单写 `CH1..CH4` 或 `channel="all"` 整板/整机。Block 1..6 依次对应 Modbus 从站 1..6，灯通道寄存器 `0x0060..0x0063`。每路灯光最大约5000mW、255为满功率设定，线性mW换算是估算不是光功率计测量。磁搅 ASCII 命令线上以 CRLF 结束，允许回包前有板子启动文字；相邻指令至少间隔200ms由传输层自动执行。通讯时序和本地状态可用环境变量调整：
 
    | 变量 | 默认 | 说明 |
    |---|---:|---|
@@ -127,11 +127,11 @@ uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.3.2 lf24-mcp --self-
    | `LF24_STATE_DIR` | `~/.lf24-mcp` | 绑定、串口锁目录 |
 
    终端方式需要调整时，通过客户端支持的 `env` 配置传入环境变量；各客户端语法不同，以官方文档为准。
-5. 用户明确同意后才开始写入。磁搅 `set_stirring` 的结果要检查 `status="target_verified"`。灯光可先 `read_lights`；设置用 `set_lights(device_id, block, channel=CH1..CH4或all, value)`，`set_block_light` 是整板同值的便捷别名。写入必须回显精确且 `0x03` 回读匹配，成功状态为 `status="register_values_verified"`；`optical_output_verified=false`。任何 `isError=true` 都不能算成功。
+5. 用户明确同意后才开始写入。磁搅用 `set_stirrer(device_id, block, channel=1..4或all, rpm)`，检查 `status="target_verified"`。灯光用 `get_lights(device_id, slave=1..6或all)` 读；`set_lights(device_id, slave, channel="CH1".."CH4"或"all", value)` 写，成功必须 `status="register_values_verified"` 且 `optical_output_verified=false`。`set_channel(device_id, block, channel=1..4, rpm, brightness)` 先磁搅回读确认，成功后才写同编号灯；`apply_all(device_id, rpm, brightness)` 先全磁搅确认再全灯。后一步失败不回滚前一步，整体 `isError=true`。任何 `isError=true` 都不能算成功。
 
 ## 多台与并发
 
-每台 LF24 有自己的串口和绑定名（如 `LF24-1`, `LF24-2`），工具调用的 `device_id` 必须显式指定。每次工具调用打开串口并在调用结束时关闭，空闲的 MCP 进程不占用 COM 口；调用期间有线程锁和跨进程文件锁，另一个并发调用会得到 `port_busy`/`registry_busy`，不会交错发送。这不是多智能体任务队列。
+每台 LF24 有自己的串口和按端口名生成的 ID（如 `LF24-COM3`, `LF24-COM5`）；工具调用的 `device_id` 必须显式指定，没有全局 select_port。重新 `scan_ports` 可按当前 COM 重新识别绑定；ID 跟 COM 名走，换口可能换ID。每次工具调用打开串口并在调用结束时关闭，空闲的 MCP 进程不占用 COM 口；调用期间有线程锁和跨进程文件锁，另一个并发调用会得到 `port_busy`/`registry_busy`，不会交错发送。这不是多智能体任务队列。
 
 ## 卸载
 
