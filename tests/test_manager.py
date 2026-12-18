@@ -4,7 +4,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from filelock import FileLock
+
 from lf24_mcp.errors import (
+    DeviceBusyError,
     DeviceIdentityError,
     DeviceNotFoundError,
     DeviceOfflineError,
@@ -13,6 +16,7 @@ from lf24_mcp.errors import (
 from lf24_mcp.manager import DeviceManager
 from lf24_mcp.protocol import STIR_CHANNELS
 from lf24_mcp.settings import Settings
+from lf24_mcp.transport import port_lock_path
 
 
 def port_info(device="COM3", vid=0x1A86, pid=0x7523, serial_number="USB-1", location="1-3:1.0"):
@@ -162,6 +166,74 @@ class ManagerTests(unittest.TestCase):
         self.assertIsNot(a, b)
         self.assertEqual((a.port, b.port), ("COM3", "COM5"))
         self.assertEqual(self.manager.list_devices()["unbound_candidate_ports"], [])
+
+    def test_missing_serial_is_not_a_wildcard(self):
+        self.ports = [port_info(serial_number=None)]
+        self.bind()
+        old = self.manager.get_bus("LF24-1")
+        self.ports = [port_info(serial_number="USB-OTHER")]
+        with self.assertRaises(DeviceIdentityError):
+            self.manager.get_bus("LF24-1")
+        self.assertTrue(old.closed)
+        self.assertEqual(self.manager.list_devices()["devices"][0]["status"], "identity_changed")
+
+    def test_missing_location_is_not_a_wildcard(self):
+        self.ports = [port_info(location=None)]
+        self.bind()
+        self.manager.get_bus("LF24-1")
+        self.ports = [port_info(location="9-9:9.0")]
+        with self.assertRaises(DeviceIdentityError):
+            self.manager.get_bus("LF24-1")
+        self.assertEqual(self.manager.list_devices()["devices"][0]["status"], "identity_changed")
+
+    def test_missing_both_requires_same_com_and_exact_fields(self):
+        self.ports = [port_info(serial_number=None, location=None)]
+        self.bind()
+        self.ports = [port_info(serial_number=None, location=None)]
+        self.assertEqual(self.manager.get_bus("LF24-1").port, "COM3")
+        self.ports = [port_info(serial_number=None, location=None, device="COM7")]
+        with self.assertRaises(DeviceOfflineError):
+            self.manager.get_bus("LF24-1")
+
+    def test_second_manager_reloads_instead_of_overwriting_bindings(self):
+        second = DeviceManager(self.settings, port_lister=lambda: self.ports)
+        self.assertEqual(self.manager.bind_device("COM3", "UNIT-A")["device_id"], "UNIT-A")
+        self.ports.append(port_info(device="COM5", serial_number="USB-2", location="1-4:1.0"))
+        self.assertEqual(second.bind_device("COM5", "UNIT-B")["device_id"], "UNIT-B")
+        names = {d["device_id"] for d in self.manager.list_devices()["devices"]}
+        self.assertEqual(names, {"UNIT-A", "UNIT-B"})
+        self.assertEqual(set(second.list_devices()["devices"][i]["device_id"] for i in range(2)), {"UNIT-A", "UNIT-B"})
+
+    def test_other_process_drops_handle_after_binding_removed(self):
+        self.bind()
+        second = DeviceManager(self.settings, port_lister=lambda: self.ports)
+        other_bus = second.get_bus("LF24-1")
+        self.manager.unbind_device("LF24-1")  # RecordingBus does not hold the OS port lock.
+        with self.assertRaises(DeviceNotFoundError):
+            second.get_bus("LF24-1")
+        self.assertTrue(other_bus.closed)
+
+    def test_unbind_refuses_while_another_holder_owns_port_lock(self):
+        self.bind()
+        path = port_lock_path("COM3", self.settings)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        guard = FileLock(str(path), timeout=0, thread_local=False)
+        guard.acquire()
+        try:
+            with self.assertRaises(DeviceBusyError):
+                self.manager.unbind_device("LF24-1")
+        finally:
+            guard.release()
+        self.assertEqual(self.manager.list_devices()["devices"][0]["status"], "online")
+        self.assertEqual(self.manager.unbind_device("LF24-1")["device_id"], "LF24-1")
+        self.assertEqual(self.manager.list_devices()["devices"], [])
+
+    def test_bind_save_failure_does_not_mutate_memory(self):
+        with patch.object(self.manager, "_write_registry", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.bind()
+        self.assertEqual(self.manager._registry["devices"], {})
+        self.assertNotIn("LF24-1", {d["device_id"] for d in self.manager.list_devices()["devices"]})
 
 
 if __name__ == "__main__":

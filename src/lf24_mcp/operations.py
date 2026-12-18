@@ -7,11 +7,9 @@ from __future__ import annotations
 import time
 
 from .errors import (
-    FrameError,
     InvalidRequestError,
     LF24Error,
     ModbusExceptionError,
-    ResponseTimeoutError,
     TransportError,
 )
 from .protocol import (
@@ -115,7 +113,11 @@ class LF24Operations:
 
     def set_stirring(self, device_id, block, ch, rpm):
         # Validates all arguments before opening the serial port.
-        frame = build_stir_set_frame(block, ch, rpm, max_rpm=self.settings.max_rpm)
+        frame = build_stir_set_frame(
+            block, ch, rpm,
+            max_rpm=self.settings.max_rpm,
+            min_running_rpm=self.settings.min_running_rpm,
+        )
         bus = self.manager.get_bus(device_id)
         requested = {"block": block, "ch": ch, "rpm": rpm}
         base = {
@@ -138,6 +140,7 @@ class LF24Operations:
             possibly_sent = bool(exc.details.get("possibly_sent"))
             return {
                 **base,
+                "ok": False,
                 "status": "outcome_unknown" if possibly_sent else "send_failed",
                 "command_sent": None if possibly_sent else False,
                 "error_code": exc.code,
@@ -191,9 +194,7 @@ class LF24Operations:
         if block != "all" and block not in BLOCKS:
             raise InvalidRequestError("block 必须是 1..6 或 all")
         if not 0 <= value <= self.settings.max_light_raw:
-            raise InvalidRequestError(
-                f"灯光原始值 {value} 超出当前软件保护上限 0..{self.settings.max_light_raw}。这是可配置的保护值，不是固件额定值。"
-            )
+            raise InvalidRequestError(f"灯光原始值 {value} 超出范围 0..{self.settings.max_light_raw}")
         chosen_blocks = list(BLOCKS) if block == "all" else [block]
         planned = []
         for b in chosen_blocks:

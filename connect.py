@@ -67,7 +67,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("target", nargs="?", choices=["codex", "claude", "both", "deepseek", "generic", "test"])
     target = ap.parse_args().target
-    print("LF24 MCP 真机版 · 安装不会打开串口", ENV, flush=True)
+    print("LF24 MCP · 安装不会打开串口", ENV, flush=True)
     if not target:
         print("选择客户端注册；安装后由用户明确指定串口再绑定：")
         print("1  Codex     2  Claude Code     3  两者都注册")

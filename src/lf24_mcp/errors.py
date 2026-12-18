@@ -33,6 +33,10 @@ class DeviceBusyError(LF24Error):
     code = "port_busy"
 
 
+class RegistryBusyError(LF24Error):
+    code = "registry_busy"
+
+
 class DeviceOfflineError(LF24Error):
     code = "device_offline"
 

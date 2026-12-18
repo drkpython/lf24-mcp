@@ -143,6 +143,23 @@ class TransportTests(unittest.TestCase):
         self.bus = SerialBus("COM-TEST", self.settings)
         self.assertTrue(self.bus.is_open)
 
+    def test_close_from_another_thread_releases_os_lock(self):
+        errors = []
+
+        def closer():
+            try:
+                self.bus.close()
+            except Exception as exc:
+                errors.append(exc)
+
+        thread = threading.Thread(target=closer)
+        thread.start()
+        thread.join(5)
+        self.assertEqual(errors, [])
+        self.assertFalse(self.bus.is_open)
+        self.bus = SerialBus("COM-TEST", self.settings)
+        self.assertTrue(self.bus.is_open)
+
 
 if __name__ == "__main__":
     unittest.main()

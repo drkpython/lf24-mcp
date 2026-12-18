@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lf24-mcp"
-version = "0.3.0"
+version = "0.3.1"
 readme = "README.md"
 description = "MCP server for a real LF24 instrument over USB-CH340 serial."
 requires-python = ">=3.10"

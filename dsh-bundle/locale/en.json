@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "LF24 MCP hardware bridge",
+    "title": "LF24 MCP",
     "description": "Connects a real LF24 on a user-confirmed CH340 serial port. Writes can change physical stirring and light settings.",
     "detail": "docs/DETAIL.md"
   }

@@ -10,7 +10,6 @@ from .errors import (
     InvalidRequestError,
     ModbusEchoError,
     ModbusExceptionError,
-    UnsupportedCombinationError,
 )
 
 BLOCKS = ("1", "2", "3", "4", "5", "6")
@@ -34,28 +33,18 @@ def _check_ch(ch, allow_all=False):
         raise InvalidRequestError("ch 必须是 0..3" + (" 或 all" if allow_all else ""))
 
 
-def _check_rpm(rpm, max_rpm):
+def _check_rpm(rpm, min_running_rpm, max_rpm):
     if isinstance(rpm, bool) or not isinstance(rpm, int):
         raise InvalidRequestError("rpm 必须是整数")
-    if not 0 <= rpm <= max_rpm:
-        raise InvalidRequestError(
-            f"rpm={rpm} 超出当前软件保护上限 0..{max_rpm}。这是可配置的保护值，不是固件额定值。"
-        )
+    if rpm != 0 and not min_running_rpm <= rpm <= max_rpm:
+        raise InvalidRequestError(f"rpm={rpm} 不合法：0 为停机，运行范围是 {min_running_rpm}..{max_rpm} RPM（含端点）。")
 
 
-def build_stir_set_frame(block, ch, rpm, max_rpm=2000):
-    """Return one documented ASCII SET frame.
-
-    The two-all combination has no confirmed wire example. Callers must use
-    one documented broadcast form per command instead of inventing one.
-    """
+def build_stir_set_frame(block, ch, rpm, max_rpm=3000, min_running_rpm=150):
+    """Return one confirmed ASCII SET frame, including the all/all broadcast."""
     _check_block(block, allow_all=True)
     _check_ch(ch, allow_all=True)
-    _check_rpm(rpm, max_rpm)
-    if block == "all" and ch == "all":
-        raise UnsupportedCombinationError(
-            "未确认 `block=all, ch=all` 的同时广播；请分别按 1..6 板发送 `ch=all`，或先查固件定义。"
-        )
+    _check_rpm(rpm, min_running_rpm, max_rpm)
     return f"7E:SET:CJ:{block}:{ch}:{rpm}:E8".encode("ascii")
 
 
@@ -85,25 +74,25 @@ def parse_stir_response(raw, expected_block):
             received_block=parts[2],
             raw=clean,
         )
-    positions = []
-    for index, channel in enumerate(STIR_CHANNELS):
+    by_channel = {}
+    for index in range(4):
         offset = 3 + index * 3
         token = parts[offset]
-        if token != f"CH{channel}":
-            raise FrameError(
-                f"磁搅通道序列不合法：第 {index + 1} 项应为 CH{channel}，收到 {token}",
-                raw=clean,
-            )
+        if not token.startswith("CH") or token[2:] not in STIR_CHANNELS:
+            raise FrameError(f"磁搅通道标识不合法：{token}", raw=clean)
+        channel = token[2:]
+        if channel in by_channel:
+            raise FrameError(f"磁搅回包重复通道 CH{channel}", raw=clean)
         target_text, actual_text = parts[offset + 1], parts[offset + 2]
         if not _DECIMAL.fullmatch(target_text) or not _DECIMAL.fullmatch(actual_text):
             raise FrameError(f"CH{channel} 的 TGT/RPM 不是非负十进制整数", raw=clean)
-        positions.append({
+        by_channel[channel] = {
             "block": str(expected_block),
             "ch": channel,
             "target_rpm": int(target_text),
             "actual_rpm": int(actual_text),
-        })
-    return positions
+        }
+    return [by_channel[channel] for channel in STIR_CHANNELS]
 
 
 def modbus_crc16(data: bytes) -> int:

@@ -26,6 +26,12 @@ from .protocol import (
 MAX_ASCII_FRAME = 512
 
 
+def port_lock_path(port, settings):
+    locks = settings.state_dir / "locks"
+    digest = hashlib.sha256(port.casefold().encode("utf-8")).hexdigest()[:20]
+    return locks / f"{digest}.lock"
+
+
 class SerialBus:
     """One process-lifetime serial handle with intra- and cross-process exclusion."""
 
@@ -34,10 +40,11 @@ class SerialBus:
         self._settings = settings
         self._io_lock = threading.RLock()
         self._closed = False
-        locks = settings.state_dir / "locks"
-        locks.mkdir(parents=True, exist_ok=True)
-        digest = hashlib.sha256(port.casefold().encode("utf-8")).hexdigest()[:20]
-        self._file_lock = FileLock(str(locks / f"{digest}.lock"))
+        lock_path = port_lock_path(port, settings)
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        # thread_local=False makes a close from another thread release the
+        # actual OS lock owned by this handle.
+        self._file_lock = FileLock(str(lock_path), thread_local=False)
         try:
             self._file_lock.acquire(timeout=0)
         except FileLockTimeout as exc:

@@ -6,7 +6,6 @@ from lf24_mcp.errors import (
     InvalidRequestError,
     ModbusEchoError,
     ModbusExceptionError,
-    UnsupportedCombinationError,
 )
 from lf24_mcp.protocol import (
     build_modbus_write_register,
@@ -27,12 +26,11 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(build_stir_set_frame("1", "all", 1500), b"7E:SET:CJ:1:all:1500:E8")
         self.assertEqual(build_stir_request_frame("1"), b"7E:REQ:CJ:1:E8")
 
-    def test_stir_limits_and_unconfirmed_combination(self):
-        for args in (("0", "0", 0), ("7", "0", 1), ("1", "4", 1), ("1", "0", -1), ("1", "0", 2001)):
+    def test_stir_limits_and_confirmed_all_all(self):
+        self.assertEqual(build_stir_set_frame("all", "all", 800), b"7E:SET:CJ:all:all:800:E8")
+        for args in (("0", "0", 0), ("7", "0", 1), ("1", "4", 1), ("1", "0", -1), ("1", "0", 1), ("1", "0", 149), ("1", "0", 3001)):
             with self.assertRaises(InvalidRequestError):
                 build_stir_set_frame(*args)
-        with self.assertRaises(UnsupportedCombinationError):
-            build_stir_set_frame("all", "all", 800)
         with self.assertRaises(InvalidRequestError):
             build_stir_request_frame("all")
 
@@ -42,6 +40,8 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(positions[0], {"block": "1", "ch": "0", "target_rpm": 1500, "actual_rpm": 1495})
         self.assertEqual([p["ch"] for p in positions], ["0", "1", "2", "3"])
         self.assertEqual(parse_stir_response((SAMPLE + "\r\n").encode(), "1"), positions)
+        reordered = "7E:RES:1:CH3:2000:2000:CH1:800:795:CH2:0:0:CH0:1500:1495:E8"
+        self.assertEqual(parse_stir_response(reordered, "1"), positions)
 
     def test_stir_reply_rejects_wrong_board_missing_duplicate_unknown_and_truncated(self):
         bad = [
@@ -74,9 +74,12 @@ class ProtocolTests(unittest.TestCase):
             bytes.fromhex("01 06 00 61 00 96 58 7A 00"),
             build_modbus_write_register(2, 0x0061, 150),
         ]
-        for response in wrong:
+        expected = [
+            ModbusEchoError, ModbusEchoError, ModbusEchoError, ChecksumError, FrameError, ModbusEchoError,
+        ]
+        for response, error_type in zip(wrong, expected):
             with self.subTest(response=response.hex()):
-                with self.assertRaises(Exception):
+                with self.assertRaises(error_type):
                     validate_modbus_write_response(frame, response)
 
     def test_modbus_exception_is_not_success(self):

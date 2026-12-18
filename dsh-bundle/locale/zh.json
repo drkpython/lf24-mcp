@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "LF24 MCP 真机版",
+    "title": "LF24 MCP",
     "description": "连接用户明确确认的真实 LF24 CH340 串口。写入会改变物理磁搅和灯光设置。",
     "detail": "docs/DETAIL.md"
   }

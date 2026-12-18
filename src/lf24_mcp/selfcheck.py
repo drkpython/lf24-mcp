@@ -1,7 +1,7 @@
 """Offline protocol self-check. Never claims that real hardware was tested."""
 from __future__ import annotations
 
-from .errors import InvalidRequestError, ModbusExceptionError, ModbusEchoError, UnsupportedCombinationError
+from .errors import InvalidRequestError, ModbusExceptionError, ModbusEchoError
 from .protocol import (
     build_modbus_write_register,
     build_stir_request_frame,
@@ -15,6 +15,10 @@ def main():
     assert build_stir_set_frame("1", "0", 1500).decode() == "7E:SET:CJ:1:0:1500:E8"
     assert build_stir_set_frame("all", "1", 800).decode() == "7E:SET:CJ:all:1:800:E8"
     assert build_stir_set_frame("1", "all", 1500).decode() == "7E:SET:CJ:1:all:1500:E8"
+    assert build_stir_set_frame("all", "all", 800).decode() == "7E:SET:CJ:all:all:800:E8"
+    assert build_stir_set_frame("1", "0", 0).decode() == "7E:SET:CJ:1:0:0:E8"
+    assert build_stir_set_frame("1", "0", 150).decode() == "7E:SET:CJ:1:0:150:E8"
+    assert build_stir_set_frame("1", "0", 3000).decode() == "7E:SET:CJ:1:0:3000:E8"
     assert build_stir_request_frame("1") == b"7E:REQ:CJ:1:E8"
     sample = "7E:RES:1:CH0:1500:1495:CH1:800:795:CH2:0:0:CH3:2000:2000:E8"
     positions = parse_stir_response(sample, "1")
@@ -54,18 +58,13 @@ def main():
         assert exc.details["exception_code"] == 2
     else:
         raise AssertionError("did not identify Modbus exception")
-    try:
-        build_stir_set_frame("all", "all", 800)
-    except UnsupportedCombinationError:
-        pass
-    else:
-        raise AssertionError("both-all must be rejected until confirmed")
-    try:
-        build_stir_set_frame("1", "0", 2001)
-    except InvalidRequestError:
-        pass
-    else:
-        raise AssertionError("guardrail not applied")
+    for bad_rpm in (-1, 1, 149, 3001):
+        try:
+            build_stir_set_frame("1", "0", bad_rpm)
+        except InvalidRequestError:
+            pass
+        else:
+            raise AssertionError(f"invalid rpm accepted: {bad_rpm}")
     print("LF24 OFFLINE PROTOCOL SELF-CHECK PASS | wire format only | no serial opened | no hardware tested")
 
 
