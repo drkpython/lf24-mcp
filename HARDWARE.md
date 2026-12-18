@@ -1,6 +1,6 @@
 # LF24 硬件模型、协议与工具约定
 
-LF24 MCP v0.4.0 的技术说明。MCP 初始化 `instructions`、工具描述、[AGENTS.md](AGENTS.md) 和本文使用同一套规则。协议依据设备工程师的 `serial_ctl.py`、`lf24_light.py` 与 [DominicQin/LF24-MCP](https://github.com/DominicQin/LF24-MCP) 最新版，以及设备负责人确认的量程与多设备绑定方案。
+LF24 MCP v0.4.1 的技术说明。MCP 初始化 `instructions`、工具描述、[AGENTS.md](AGENTS.md) 和本文使用同一套规则。协议依据设备工程师的 `serial_ctl.py`、`lf24_light.py` 与 [DominicQin/LF24-MCP](https://github.com/DominicQin/LF24-MCP) 最新版，以及设备负责人确认的量程与多设备绑定方案。
 
 ## 一、物理模型
 
@@ -58,9 +58,11 @@ LF24 MCP v0.4.0 的技术说明。MCP 初始化 `instructions`、工具描述、
 
 - **相邻两条串口指令至少间隔200 ms**。传输层记录每条命令结束的单调时间，下一条命令发送前自动等待；SET/REQ/Modbus读写全部适用。
 - 默认超时 `LF24_ASCII_TIMEOUT=1.5s`、`LF24_MODBUS_TIMEOUT=0.8s`；`LF24_READBACK_DELAY=0.25s`为额外 SET→回读等待（实际至少也满足200ms）。`LF24_STATE_DIR`默认 `~/.lf24-mcp`。
-- 每次工具调用打开串口，完成一次事务后关闭；一次调用内多步（如扫描、整机写完再读）保持同一打开句柄直到调用结束。
+- 每个串口事务打开句柄、完成读写后关闭，空闲 MCP 不占有串口。单次读取或写入在一个句柄内完成全部收发；`set_channel`/`apply_all` 的磁搅阶段和灯光阶段各自开关一次，但仍在同一工具调用内按相同顺序和全局节拍执行。
+- `scan_ports` 返回每个端口的 `probe.stirrer/light/lf24/errors`、识别后的 `device_id`/`auto_bound`，以及 `auto_bound`/`removed_old_ids` 汇总。`probe.stirrer=true` 是自动绑定的必要条件；`light=true` 但 `stirrer=false` 只给 `light_only_candidate=true`。
+- `get_stirrer`/`get_lights` 的 `ok=true` 仅在全部请求块成功时出现；部分块失败为 `partial`、全部失败为 `failed`，均 `isError=true` 并保留已读结果和 `errors`。
 
-## 六、对外工具（v0.4.0，方案A）
+## 六、对外工具（v0.4.1，方案A）
 
 标准工具名向工程师习惯对齐，但**所有设备相关工具必须有 `device_id`**：
 

@@ -29,7 +29,7 @@ class HardwareMcpStdioTests(unittest.TestCase):
     def test_handshake_tools_and_llm_instructions(self):
         async def check(session, init, tmp):
             self.assertEqual(init.serverInfo.name, "lf24-mcp")
-            self.assertEqual(init.serverInfo.version, "0.4.0")
+            self.assertEqual(init.serverInfo.version, "0.4.1")
             instructions = init.instructions or ""
             for phrase in ("REAL parallel photochemical reactor", "CH1..CH4", "200..3000", "CRLF", "SET has no ACK", "scan_ports", "LF24-COM3", "Modbus function 0x03", "register_values_verified", "200 ms"):
                 self.assertIn(phrase, instructions)

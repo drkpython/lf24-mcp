@@ -89,7 +89,7 @@ def _tools():
     ]
 
 
-APP = Server("lf24-mcp", version="0.4.0", instructions=INSTRUCTIONS)
+APP = Server("lf24-mcp", version="0.4.1", instructions=INSTRUCTIONS)
 
 
 @APP.list_tools()

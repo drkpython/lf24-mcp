@@ -11,7 +11,7 @@ from .operations import LF24Operations
 from .server import APP, configure
 from .settings import Settings
 
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 
 
 async def _serve():

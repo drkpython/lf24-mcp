@@ -1,5 +1,13 @@
 # 更新记录
 
+## v0.4.1
+
+文档一致性修正版，无硬件行为变化。
+
+- INSTALL 中遗留的“列出设备/list_devices”提示统一改为 `scan_ports` 自动扫描识别与 `LF24-COM3` 绑定流程。
+- HARDWARE 补充 `scan_ports` 返回字段、`light_only_candidate`、`get_stirrer/get_lights` 的 partial/failed 语义，并修正串口句柄生命周期描述：单次读写事务使用一个句柄，`set_channel/apply_all` 的磁搅和灯光阶段各自开关一次、仍按同一调用顺序执行。
+- AGENTS 明确自动绑定会移除同端口或同 USB 指纹的旧绑定，并写入新的按端口名 ID 与指纹；同 COM 换机会重新绑定该端口名。
+
 ## v0.4.0
 
 整合工程师最新 [DominicQin/LF24-MCP](https://github.com/DominicQin/LF24-MCP) 的硬件事实与工具习惯，同时保留我们的严格校验、显式设备身份和失败可见。

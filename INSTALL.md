@@ -1,24 +1,24 @@
 # LF24 MCP 安装指南
 
-适用版本：**v0.4.0**。MCP 服务名 `lf24`，程序 `lf24-mcp`。安装、自检和列举端口不会写仪器。
+适用版本：**v0.4.1**。MCP 服务名 `lf24`，程序 `lf24-mcp`。安装、自检和列举端口不会写仪器。
 
 ## 准备
 
 - 一台已连接电脑的真实 LF24，Windows 已安装对应 CH340 驱动。多台仪器通过 USB HUB 接入时可以分别绑定。
 - 选用的本地智能体；终端方式还需要它自己的命令行程序和 [`uv`](https://docs.astral.sh/uv/getting-started/installation/)（提供 `uvx`）。首次联网下载依赖。
-- **写入前必须由用户确认是哪个串口。** CH340 厂商 ID 只是候选线索，不等于 LF24 身份。
+- **写入前必须先完成只读扫描识别。** `scan_ports` 扫描所有串口；CH340 厂商 ID 只是候选线索，不等于 LF24 身份，只有严格磁搅回包才会自动绑定。
 
 ## Codex
 
 终端运行：
 
 ```sh
-codex mcp add lf24 -- uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.0 lf24-mcp
+codex mcp add lf24 -- uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.1 lf24-mcp
 ```
 
 新开 Codex 会话，对智能体说：
 
-> 用 lf24 列出已绑定设备和可用串口。先不要写入。
+> 用 lf24 扫描串口，找到并绑定 LF24。先不要写入。
 
 `codex mcp get lf24` 可核对已注册的启动命令。已有同名配置时先核对归属，不要静默覆盖。
 
@@ -27,26 +27,26 @@ codex mcp add lf24 -- uvx --from git+https://github.com/drkpython/lf24-mcp.git@v
 终端运行（保留 `"--"` 两侧双引号，PowerShell、CMD 和 bash 都使用这个写法）：
 
 ```sh
-claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.0 lf24-mcp
+claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.1 lf24-mcp
 ```
 
-新开会话，同样先用 `list_devices` 枚举。`claude mcp get lf24` 可核对；未受信任目录可能显示尚未检查，以新会话的实际工具调用为准。
+新开会话，同样先用 `scan_ports` 扫描识别。`claude mcp get lf24` 可核对；未受信任目录可能显示尚未检查，以新会话的实际工具调用为准。
 
 ## DeepSeek Harness
 
 ### 对 Harness 说
 
-> 请把 LF24 MCP 安装到当前 DeepSeek Harness：读取 https://github.com/drkpython/lf24-mcp/blob/v0.4.0/INSTALL.md 的 DeepSeek Harness 步骤，保留已有插件和 MCP 配置，先做离线自检，再确认 lf24 工具可用。不要自动给任何串口发写指令。
+> 请把 LF24 MCP 安装到当前 DeepSeek Harness：读取 https://github.com/drkpython/lf24-mcp/blob/v0.4.1/INSTALL.md 的 DeepSeek Harness 步骤，保留已有插件和 MCP 配置，先做离线自检，再确认 lf24 工具可用。不要自动给任何串口发写指令。
 
 ### 智能体安装步骤
 
 仓库为 DeepSeek Harness 准备了只做配置的 [dsh-bundle](dsh-bundle/README.md)：插入一个名为 `lf24` 的本地 stdio MCP 服务，以 `uvx` 启动固定版本 `lf24-mcp`。它没有后台程序、没有构建脚本、不自动设置串口。
 
-1. 选择用户可长期保留的目录，把仓库 `v0.4.0` 标签克隆或解压到那里；不要覆盖已有项目。
+1. 选择用户可长期保留的目录，把仓库 `v0.4.1` 标签克隆或解压到那里；不要覆盖已有项目。
 2. 确认 `uvx` 可用，先运行离线协议自检：
 
    ```sh
-   uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.0 lf24-mcp --self-test
+   uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.1 lf24-mcp --self-test
    ```
 
    它只验证离线组帧、CRC、回包解析，**不打开真实串口，不是硬件验收**。安装完成后由用户触发 `scan_ports` 只读扫描。
@@ -63,7 +63,7 @@ claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://g
 | 名称 | `lf24` |
 | 传输 | `stdio` |
 | 命令 | `uvx` |
-| 参数（依次） | `--from`、`git+https://github.com/drkpython/lf24-mcp.git@v0.4.0`、`lf24-mcp` |
+| 参数（依次） | `--from`、`git+https://github.com/drkpython/lf24-mcp.git@v0.4.1`、`lf24-mcp` |
 
 旧式直接声明 `@deepseek-ai/dsh-mcp-client` 的等价片段：
 
@@ -76,7 +76,7 @@ claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://g
     command: uvx
     args:
       - --from
-      - git+https://github.com/drkpython/lf24-mcp.git@v0.4.0
+      - git+https://github.com/drkpython/lf24-mcp.git@v0.4.1
       - lf24-mcp
     failOnStartupError: true
 ```
@@ -86,10 +86,10 @@ claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://g
 先运行离线自检：
 
 ```sh
-uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.0 lf24-mcp --self-test
+uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.1 lf24-mcp --self-test
 ```
 
-按客户端文档添加本地 stdio 服务：名称 `lf24`，命令 `uvx`，参数依次为 `--from`、`git+https://github.com/drkpython/lf24-mcp.git@v0.4.0`、`lf24-mcp`。以下 `mcpServers` JSON 只是一种常见格式，不适用于所有客户端，也不要整段覆盖已有服务器：
+按客户端文档添加本地 stdio 服务：名称 `lf24`，命令 `uvx`，参数依次为 `--from`、`git+https://github.com/drkpython/lf24-mcp.git@v0.4.1`、`lf24-mcp`。以下 `mcpServers` JSON 只是一种常见格式，不适用于所有客户端，也不要整段覆盖已有服务器：
 
 ```json
 {
@@ -98,7 +98,7 @@ uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.0 lf24-mcp --self-
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/drkpython/lf24-mcp.git@v0.4.0",
+        "git+https://github.com/drkpython/lf24-mcp.git@v0.4.1",
         "lf24-mcp"
       ]
     }
@@ -108,7 +108,7 @@ uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.0 lf24-mcp --self-
 
 ## 没有 uvx：下载 ZIP 本地安装
 
-1. 从 [v0.4.0 Release](https://github.com/drkpython/lf24-mcp/releases/tag/v0.4.0) 下载 `lf24-mcp-v0.4.0.zip`，完整解压到固定的新目录。需要 Python 3.10+（含 venv、pip）或 uv。
+1. 从 [v0.4.1 Release](https://github.com/drkpython/lf24-mcp/releases/tag/v0.4.1) 下载 `lf24-mcp-v0.4.1.zip`，完整解压到固定的新目录。需要 Python 3.10+（含 venv、pip）或 uv。
 2. Windows 双击 `connect.cmd`，macOS/Linux 在目录中运行 `sh connect.sh`。菜单 1 注册 Codex，2 注册 Claude Code，4 显示 DeepSeek Harness 配置，6 只做安装与离线协议自检。
 3. 也可在安装目录运行 `python connect.py codex|claude|deepseek|generic|test`。安装器先构建 `.venv` 并运行离线自检；不会打开串口或写仪器。
 4. DeepSeek Harness 的配置包安装或手动设置见上一节。
