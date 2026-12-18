@@ -1,6 +1,8 @@
 # LF24 硬件模型、协议与工具约定
 
-LF24 MCP v0.4.1 的技术说明。MCP 初始化 `instructions`、工具描述、[AGENTS.md](AGENTS.md) 和本文使用同一套规则。协议依据设备工程师的 `serial_ctl.py`、`lf24_light.py` 与 [DominicQin/LF24-MCP](https://github.com/DominicQin/LF24-MCP) 最新版，以及设备负责人确认的量程与多设备绑定方案。
+LF24 MCP v0.4.2 的技术说明。MCP 初始化 `instructions`、工具描述、[AGENTS.md](AGENTS.md) 和本文使用同一套规则。协议依据设备工程师的 `serial_ctl.py`、`lf24_light.py` 与 [DominicQin/LF24-MCP](https://github.com/DominicQin/LF24-MCP) 最新版，以及设备负责人确认的量程与多设备绑定方案。
+
+把论文条件转成设备调用时，还必须遵守 [AGENT_WORKFLOW.md](AGENT_WORKFLOW.md)：区分可直接控制并回读的条件、只能近似的条件、以及接口未提供/未验证的条件；不能把机械条件或灯光寄存器设定称为论文完整复刻，也不能把人在回路执行称为无人自主闭环。
 
 ## 一、物理模型
 
@@ -62,7 +64,7 @@ LF24 MCP v0.4.1 的技术说明。MCP 初始化 `instructions`、工具描述、
 - `scan_ports` 返回每个端口的 `probe.stirrer/light/lf24/errors`、识别后的 `device_id`/`auto_bound`，以及 `auto_bound`/`removed_old_ids` 汇总。`probe.stirrer=true` 是自动绑定的必要条件；`light=true` 但 `stirrer=false` 只给 `light_only_candidate=true`。
 - `get_stirrer`/`get_lights` 的 `ok=true` 仅在全部请求块成功时出现；部分块失败为 `partial`、全部失败为 `failed`，均 `isError=true` 并保留已读结果和 `errors`。
 
-## 六、对外工具（v0.4.1，方案A）
+## 六、对外工具（v0.4.2，方案A）
 
 标准工具名向工程师习惯对齐，但**所有设备相关工具必须有 `device_id`**：
 

@@ -26,6 +26,8 @@ LIGHTING: read_lights/get_lights use Modbus function 0x03 to read the four light
 
 COMBINED WRITES (sequential, never atomic): set_channel(device_id, block, channel, rpm, brightness) first sets and confirms that public stirrer channel, and only if confirmed sets the same-numbered light channel then reads it back. apply_all(device_id, rpm, brightness) first sets and confirms all stirrers, then all lights. If the first phase fails, the second is NOT attempted. If the second phase fails, the first phase is already done and the result is isError=true with partial evidence; it is not rolled back.
 
+PLANNING AND CLAIM BOUNDARY: This server exposes controls; it does NOT retrieve or read papers, validate DOI/PMID, design experiments, or measure optical/reaction results. Those are external agent responsibilities. Before writes, separate conditions into directly controllable+read-back (RPM target, raw light register), approximate (raw brightness as an optical stand-in), and unavailable/unverified (wavelength/spectrum, calibrated irradiance, timed profiles, temperature/pH, reaction outcome). Obtain explicit user choice before writing. A mechanical-only run or raw-light setting is NOT full literature replication; agent-assisted human-confirmed execution is NOT an unmanned autonomous closed loop. If a chosen plan requires lights off, read current lights and set/verify intended light registers to 0 BEFORE starting stirrers; set_channel and apply_all write stirrers before lights, so do not use them when currently-on lights must be extinguished first. See repository AGENT_WORKFLOW.md for the full workflow.
+
 SAFETY: Start with scan_ports (or list_devices if already bound). Never guess a port from a device name; auto-binding is by user-authorized read-only identification. Users may switch a bound device or USB identity; run scan_ports again to re-identify. rpm=0 is the normal stop setting for targeted stirrers; brightness 0 turns selected lights off. There is no separate verified global emergency-stop or reset command. Unbind/uninstall/close does NOT stop the instrument. Report errors faithfully and stop dependent steps after isError=true."""
 
 
@@ -89,7 +91,7 @@ def _tools():
     ]
 
 
-APP = Server("lf24-mcp", version="0.4.1", instructions=INSTRUCTIONS)
+APP = Server("lf24-mcp", version="0.4.2", instructions=INSTRUCTIONS)
 
 
 @APP.list_tools()

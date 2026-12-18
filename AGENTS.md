@@ -1,6 +1,6 @@
 # LF24 MCP — instructions for coding and operating agents
 
-This repository controls a **real LF24 parallel photochemical reactor** over USB-CH340 serial. It is not a simulator. Read [HARDWARE.md](HARDWARE.md) before changing wire formats, device state, or safety behavior.
+This repository controls a **real LF24 parallel photochemical reactor** over USB-CH340 serial. It is not a simulator. Read [HARDWARE.md](HARDWARE.md) before changing wire formats, device state, or safety behavior. Read [AGENT_WORKFLOW.md](AGENT_WORKFLOW.md) before turning a paper or experimental goal into tool calls; that file defines evidence, human-confirmation and claim boundaries.
 
 ## Hardware and public interface facts you must preserve
 
@@ -14,6 +14,7 @@ This repository controls a **real LF24 parallel photochemical reactor** over USB
 - `scan_ports` defaults to scanning all serial ports using only read-only probes and auto-binds strictly identified LF24 as `LF24-<port-name>` (`COM3 -> LF24-COM3`, `/dev/ttyUSB0 -> LF24-ttyUSB0`). Only a strict stirrer reply identifies LF24; a generic Modbus response alone is not enough. Auto-binding removes an existing binding for the same port or USB fingerprint before adding the port-named ID, so an old v0.3 binding such as LF24-1 migrates; a different unit on the same COM is re-bound to the same port-named ID with its new fingerprint. `probe=false` sends nothing. There is no global select_port.
 - Every hardware tool must require an explicit `device_id`; never silently pick a "current" device. Canonical tool names follow the engineer's naming: get_device_guide, scan_ports, get_status, get_stirrer, set_stirrer, get_lights, set_lights, set_channel, apply_all, plus our explicit binding management and v0.3 aliases.
 - Never retry a write whose outcome is unknown. Propagate `isError=true` for failed/partial/unconfirmed operations. Tools are not atomic transactions across phases: stirrer first and lights only if stirrer confirmed; never rollback silently or claim full success after partial failure.
+- The MCP server does not read papers, validate DOI/PMID or plan experiments; those are external agent responsibilities. Never equate a setpoint/register readback with full literature replication. Wavelength/spectrum, calibrated irradiance, timed profiles, temperature/pH and reaction results are not exposed here. Classify supported vs approximate vs unavailable, obtain explicit user choice, and never claim an autonomous/full dry-wet discovery loop from partial control. For a lights-off plan, verify intended light registers are 0 before starting stirrers; `set_channel`/`apply_all` start stirrers before writing lights.
 - `rpm=0` stops targeted stirrers; light value 0 turns targeted lights off. No separate verified global emergency-stop/reset command. Unbind/uninstall/close does not stop the instrument.
 - Tool annotations must not mark writes/bind/unbind as idempotent. Only read operations can be safely retried.
 

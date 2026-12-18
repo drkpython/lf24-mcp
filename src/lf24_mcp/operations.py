@@ -96,6 +96,14 @@ class LF24Operations:
                 "set_channel(device_id='LF24-COM3', block=1, channel=2, rpm=800, brightness=150).",
                 "apply_all(device_id='LF24-COM3', rpm=800, brightness=150).",
             ],
+            "planning_boundary": (
+                "The server does not read papers, validate DOI/PMID, plan experiments, or measure optical/reaction results. "
+                "The agent must separate directly controllable and read-back conditions, approximations, and unavailable/unverified conditions "
+                "(e.g. wavelength/spectrum, calibrated irradiance, timed profiles, temperature, reaction outcome), ask the user to choose, "
+                "and never call partial mechanical or raw-light execution full literature replication or an unmanned autonomous closed loop. "
+                "For a lights-off plan, verify intended lights are 0 before starting stirrers; set_channel/apply_all start stirrers first."
+            ),
+            "workflow_reference": "AGENT_WORKFLOW.md",
             "safety": (
                 "Stirrer RPM and light brightness change physical motion/output immediately. Confirm targets with the user. "
                 "Never auto-retry a write with unknown outcome. A register readback is not a photometric measurement. "

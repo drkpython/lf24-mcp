@@ -434,6 +434,8 @@ class OperationsTests(unittest.TestCase):
         payload = self.ops.get_device_guide()
         self.assertEqual(payload["device"], "LF24 parallel photochemical reactor")
         self.assertIn("LF24-COM3", payload["ports"])
+        self.assertEqual(payload["workflow_reference"], "AGENT_WORKFLOW.md")
+        self.assertIn("does not read papers", payload["planning_boundary"])
         self.assertEqual(self.manager.opened, 0)
 
 

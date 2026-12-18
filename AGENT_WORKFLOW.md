@@ -1,0 +1,121 @@
+# From literature to LF24: operating workflow and claim boundaries
+
+This guide is for an LLM/agent that intends to turn a paper or an experimental goal into real LF24 operations. It is a usage doctrine, not a description of extra automation inside the MCP server.
+
+## 1. Who does what
+
+**Implemented and enforced by the LF24 MCP server**
+
+- Exposes the LF24 capabilities as typed tools; every hardware operation requires an explicit `device_id`.
+- Discovers ports with read-only probes and auto-binds strictly identified devices as `LF24-<port-name>`.
+- Validates ranges: stirrer RPM `0` or `200..3000`; light raw value `0..255`.
+- Writes real ASCII stirrer frames / Modbus light registers over the bound serial port.
+- Reads targets and actual RPM back after stirrer SET; reads light registers back after light writes.
+- Enforces a 200 ms minimum gap between serial commands and per-call port exclusion.
+- Returns structured success, partial, mismatch, timeout and outcome-unknown states with MCP `isError=true` when not confirmed.
+
+**Must be done by the agent, not assumed to be inside the MCP server**
+
+- Searching/reading the paper, validating its DOI/PMID/version and extracting conditions with provenance.
+- Judging whether a paper condition is present, ambiguous, or absent from the device capabilities.
+- Converting a scientific goal into a proposed tool plan and explaining approximations.
+- Asking the user to choose when a physical requirement is unsupported, ambiguous or risky.
+- Reporting only what the tools actually confirmed; interpreting experimental results is outside this server.
+
+**Not implemented by this repository**
+
+- Literature retrieval, DOI validation, paper summarisation, scientific planning or autonomous hypothesis generation.
+- Photometric measurement, wavelength/spectrum sensing, optical uniformity or absolute mW calibration.
+- Timed start/stop, temperature/pH/atmosphere control, sample analysis or feedback-driven optimisation.
+- A durable experiment/audit database with provenance, user confirmation signatures or GLP records. Preserve such evidence in the conversation or the user's own lab system; do not claim the MCP server stores it.
+- Unattended end-to-end scientific discovery. Current operation is agent-assisted, human-confirmed execution of the capabilities exposed by the tools.
+
+## 2. Evidence-first workflow
+
+### A. Confirm the source before trusting its numbers
+
+- Resolve the paper from a stable source; check that DOI, PMID, title/authors/year refer to the same article. If the user supplies inconsistent identifiers, report the conflict and use a verified record or ask which record is intended.
+- Do not claim the paper was fully read if the relevant section could not be retrieved. Distinguish "not stated in retrieved text" from "the experiment did not use it".
+- Quote or point to the exact experimental section/table for each operational value you intend to map. Keep units and whether a value is target, measured, nominal or calculated.
+
+### B. Extract a condition table before calling any write tool
+
+Record at least:
+
+| Dimension | What to capture from the paper |
+|---|---|
+| Stirring | setpoint and unit, whether each channel/position differs, ramp/steady state if stated |
+| Light | per-channel on/off, wavelength/spectrum, irradiance or power and its measurement basis, any time profile |
+| Vessel/channel mapping | which paper reactor corresponds to which LF24 Block/public channel; do not silently assume equal numbering |
+| Duration and sampling | when to start/stop and when to take samples; not currently automated by this MCP |
+| Other environment | temperature, pH, atmosphere, volume, catalyst and anything outside LF24 tool capabilities |
+
+### C. Compare against what LF24 MCP can actually control
+
+| Paper condition | What the current interface can say | Safe wording |
+|---|---|---|
+| Stirring setpoint | `set_stirrer(device_id, block, channel=1..4/"all", rpm)` accepts `0` or `200..3000`; `get_stirrer` returns target and actual RPM, with public channels CH1–CH4 mapped from hardware CJ CH0–CH3 | "Set target RPM and read back target/actual" — not "motor has reached steady state" unless repeated readings show it |
+| Light channel level | Each light slave has CH1–CH4 registers 0–255; `get_lights` reads current settings, `set_lights` writes and reads back | "Set raw brightness register to N and read it back" — register value is not a measured optical power |
+| Wavelength / spectrum | No wavelength/spectrum parameter or readback is exposed. Do not infer it from "white", raw brightness, or the 5000 mW rating | "Unsupported/unverified by the MCP interface; needs external datasheet/engineer confirmation" |
+| mW irradiance / optical uniformity | Per-source rating context is up to 5000 mW at setting 255; linear mW conversion is approximate. No photometric calibration or spatial measurement is provided | "Set to the requested raw level as an approximation; actual irradiance not verified" |
+| Timing / repeated dosing / automated stop | No timer, profile or closed-loop schedule tool exists. Normal `set_stirrer(..., rpm=0)` or `set_lights(..., value=0)` are manual writes | "Not automated by this MCP"; never promise a future automatic stop that was not scheduled |
+| Temperature, pH, atmosphere, sampling | Not exposed by these tools | "Outside LF24 MCP; arrange and verify separately" |
+
+### D. Classify each dimension explicitly
+
+For every condition, label it as one of:
+
+1. **Directly controllable and read back** — for example RPM target after a successful stirrer readback, or raw light register setting after 0x03 readback.
+2. **Set as an approximation** — for example a raw brightness number proposed for a paper's light power, without wavelength or calibrated irradiance equivalence. Say what is unknown.
+3. **Not available / not verified** — for example paper wavelength/spectrum, absolute irradiance, timed dosing, reaction outcome. Say so before any write.
+
+Aim to answer "which parts of the paper can this instrument actually reproduce?" Do not compress unknowns into a success claim.
+
+### E. Present a read-only plan and ask the user to choose
+
+Before the first write, show:
+
+- `device_id` and physical port, plus the paper-to-channel mapping you propose.
+- Exact blocks/channels/value to set, what each is based on, and which conditions cannot be mapped.
+- Any current state needed to interpret the plan (for example whether lights are on).
+- At least these distinct choices when optical conditions do not match:
+  1. **Mechanical-only subset:** set the matched stirring channels; if the plan requires lights off, first read the current light registers with `get_lights`, set any nonzero intended channels to `0` and confirm via readback **before** changing stirrer targets. If zeroing is not confirmed, do not start the stirrers. `set_stirrer` alone never changes lights and does not guarantee existing lights are off.
+  2. **Approximate light setting:** use a user-provided raw value 0..255, clearly labelled as not matching the paper's wavelength/irradiance.
+  3. **No hardware write:** provide comparison/plan only.
+
+Do not start the reaction from a general "reproduce this paper" instruction if the paper has unknown or incompatible optical requirements. Ask the user which option they authorize. Do not imply that option 1 reproduced the paper's photocatalysis: it is a mechanical condition subset only.
+
+### F. Execute only the confirmed choice, then report facts
+
+- Use canonical tools and pass the confirmed `device_id` on every call.
+- Prefer `set_channel` when the user authorized the same-numbered stirrer and light channel together: it sets/confirms stirring first and only then sets/reads the light.
+- Use `apply_all` only if the user explicitly authorized all stirring channels AND all lights; it is sequential, not atomic. If stirring fails, lights are not touched; if light phase fails after stirring is confirmed, the stirring change remains and the overall result is `isError=true`.
+- For a mechanical-only subset where the user requested lights off, explicitly zero the intended light channels and verify readback **before** starting stirring. If only some channels should run, do not inadvertently zero or change the other channels unless the chosen plan says so. Because `set_channel`/`apply_all` write stirrers before lights, do not use them for a lights-off plan when lights may currently be on; use the explicit safe order `get_lights → set_lights(0) → confirm readback → set_stirrer`.
+- Inspect returned status fields. Magnet: `target_verified=true` and `isError=false` for target confirmation; actual speed is `actual_rpm`/`actual_at_target_now`, not guaranteed settled. Lights: only `status="register_values_verified"` is success; `optical_output_verified` is always false.
+- On `isError=true`, do not continue dependent steps or automatically resend. Report the completed/partial/unknown portion with the returned error codes and evidence. A transport timeout can leave hardware state unknown.
+
+## 3. Reporting boundary: what you may say
+
+**Accurate:** "The agent identified the paper's conflicting identifiers, extracted the stated stirring conditions, mapped the supported subset to LF24's four public channels, flagged that wavelength/irradiance could not be matched by the available light controls, presented options, and after user confirmation set and read back the mechanical targets."
+
+**Not justified without separate evidence:**
+
+- "The paper experiment was fully reproduced" when wavelength/spectrum, irradiance, timing or other conditions were not matched or measured.
+- "Fully autonomous/unattended closed loop" when a human chose the option or when there is no result feedback/adaptive next round. The current path is **literature-assisted planning → physical constraint check → human confirmation → controlled execution**. It is not an autonomous scientist and not a verified dry-wet optimisation loop.
+- "Brightness 255 means the paper received exactly 5000 mW" — it is the full setting; 5000 mW is a per-source rating context, not a measured optical output or a calibrated linear scale.
+- "Reaction succeeded/performance improved" from host setpoints alone. MCP returns control settings, not chemical results.
+- "All agents were tested" unless that actual client session was run. The protocol is MCP stdio and has compatibility checks; report only tested clients/versions as tested.
+- "The device identifies its own serial number/spectrum/temperature" — no such readback is exposed here. Identity is software bound to port/USB descriptors.
+
+## 4. Useful next capabilities (not implemented yet)
+
+These are legitimate future directions if the project grows from controlled execution to a reproducible autonomous workflow; they are roadmap, not current claims:
+
+1. **Structured experiment manifest** — source identifiers, extracted conditions with provenance/citations, device-to-paper channel map, chosen option, requested values, readbacks, operator and timestamps.
+2. **Durable audit log** — append-only local run record around every MCP call, including failures/outcomes unknown, with export for reports.
+3. **Capability manifest with explicit unknowns** — per-device firmware, wavelength/spectrum, calibrated optical ranges, allowed timing, identity readback; never inferred from marketing names.
+4. **Timing/profile execution** — only after hardware and emergency-stop behavior are validated and explicitly exposed.
+5. **Result feedback and next-round planning** — requires external analytical data ingestion and validation; not part of the current control protocol.
+6. **Multi-experiment scheduling** — requires a durable queue/ownership model beyond the current per-call port lock.
+
+Write these in a roadmap or design document and label them as unimplemented. Do not put them in tool descriptions as if available, and do not let an LLM promise them to a user.
