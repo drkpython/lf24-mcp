@@ -20,10 +20,13 @@ from .protocol import (
     BAUDRATE,
     FRAME_SUFFIX,
     parse_stir_response,
+    validate_modbus_read_response,
     validate_modbus_write_response,
 )
 
-MAX_ASCII_FRAME = 512
+MAX_ASCII_FRAME = 4096
+ASCII_RESPONSE_PREFIX = b"7E:RES:"
+CRLF = b"\r\n"
 
 
 def port_lock_path(port, settings):
@@ -99,11 +102,11 @@ class SerialBus:
     def send_ascii(self, frame: bytes):
         """Send SET. There is no ACK; a successful return means only 'sent'."""
         with self._io_lock:
-            self._write_locked(frame)
+            self._write_locked(frame + CRLF)
 
     def request_ascii(self, frame: bytes, expected_block: str):
         with self._io_lock:
-            self._write_locked(frame)
+            self._write_locked(frame + CRLF)
             deadline = time.monotonic() + self._settings.ascii_timeout_s
             buf = bytearray()
             try:
@@ -117,9 +120,10 @@ class SerialBus:
                     if not chunk:
                         continue
                     buf.extend(chunk)
-                    end = buf.find(FRAME_SUFFIX)
-                    if end >= 0:
-                        raw = bytes(buf[: end + len(FRAME_SUFFIX)])
+                    start = buf.find(ASCII_RESPONSE_PREFIX)
+                    end = buf.find(FRAME_SUFFIX, start + len(ASCII_RESPONSE_PREFIX)) if start >= 0 else -1
+                    if start >= 0 and end >= 0:
+                        raw = bytes(buf[start: end + len(FRAME_SUFFIX)])
                         return parse_stir_response(raw, expected_block)
             except (serial.SerialException, OSError) as exc:
                 raise TransportError(f"读取 {self.port} 失败：{exc}", possibly_sent=True) from exc
@@ -148,8 +152,7 @@ class SerialBus:
                 buf.extend(chunk)
         return bytes(buf)
 
-    def modbus_write(self, frame: bytes):
-        """Write one holding register and return the validated response bytes."""
+    def _modbus_transaction(self, frame, normal_response_length):
         with self._io_lock:
             self._write_locked(frame)
             deadline = time.monotonic() + self._settings.modbus_timeout_s
@@ -159,19 +162,33 @@ class SerialBus:
                     raise ResponseTimeoutError(
                         "Modbus 响应超时（无前导字节）", port=self.port, outcome_unknown=True
                     )
-                if header[1] & 0x80:
-                    rest = self._read_exact(3, deadline)
-                else:
-                    rest = self._read_exact(6, deadline)
+                rest_length = 3 if header[1] & 0x80 else normal_response_length - 2
+                rest = self._read_exact(rest_length, deadline)
             except (serial.SerialException, OSError) as exc:
                 raise TransportError(f"读取 {self.port} 失败：{exc}", possibly_sent=True) from exc
             response = header + rest
-            if len(response) != (5 if header[1] & 0x80 else 8):
+            expected_length = 5 if header[1] & 0x80 else normal_response_length
+            if len(response) != expected_length:
                 raise ResponseTimeoutError(
                     "Modbus 响应不完整", port=self.port, response_hex=response.hex(" "), outcome_unknown=True
                 )
-            try:
-                return validate_modbus_write_response(frame, response)
-            except (ChecksumError, FrameError) as exc:
-                exc.details["outcome_unknown"] = True
-                raise
+            return response
+
+    def modbus_write(self, frame: bytes):
+        """Write one holding register and return the validated response bytes."""
+        response = self._modbus_transaction(frame, 8)
+        try:
+            return validate_modbus_write_response(frame, response)
+        except (ChecksumError, FrameError) as exc:
+            exc.details["outcome_unknown"] = True
+            raise
+
+    def modbus_read_holding(self, frame: bytes, count: int):
+        """Read holding registers with function 0x03 and return validated integer values."""
+        response = self._modbus_transaction(frame, 5 + 2 * count)
+        try:
+            return validate_modbus_read_response(frame, response, count)
+        except (ChecksumError, FrameError) as exc:
+            # A failed read cannot change hardware state.
+            exc.details.setdefault("outcome_unknown", False)
+            raise

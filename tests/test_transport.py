@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from lf24_mcp.errors import (
+    ChecksumError,
     DeviceBusyError,
     FrameError,
     ModbusEchoError,
@@ -15,6 +16,7 @@ from lf24_mcp.errors import (
 )
 from lf24_mcp.settings import Settings
 from lf24_mcp.transport import SerialBus
+from lf24_mcp.protocol import build_modbus_read_holding, modbus_crc16
 
 
 class FakeSerial:
@@ -31,7 +33,7 @@ class FakeSerial:
         self.write_error = None
 
     def reset_input_buffer(self):
-        pass
+        self.rx.clear()
 
     def write(self, data):
         self.tx.append(bytes(data))
@@ -77,7 +79,18 @@ class TransportTests(unittest.TestCase):
         FakeSerial.replies.append(sample + b"\r\n")
         positions = self.bus.request_ascii(b"7E:REQ:CJ:1:E8", "1")
         self.assertEqual(len(positions), 4)
-        self.assertEqual(self.bus._serial.tx, [b"7E:REQ:CJ:1:E8"])
+        self.assertEqual(self.bus._serial.tx, [b"7E:REQ:CJ:1:E8\r\n"])
+
+    def test_request_ascii_tolerates_boot_text_before_valid_frame(self):
+        sample = b"7E:RES:1:CH0:1500:1495:CH1:800:795:CH2:0:0:CH3:2000:2000:E8"
+        noise = b"AT32F421 FreeModbus RTU v1.0 ...\r\nSystem Ready!\r\n"
+        FakeSerial.replies.append(noise + sample + b"\r\n")
+        self.assertEqual(len(self.bus.request_ascii(b"7E:REQ:CJ:1:E8", "1")), 4)
+
+    def test_request_ascii_still_rejects_wrong_board_after_boot_text(self):
+        FakeSerial.replies.append(b"System Ready!\r\n7E:RES:2:CH0:0:0:CH1:0:0:CH2:0:0:CH3:0:0:E8")
+        with self.assertRaises(FrameError):
+            self.bus.request_ascii(b"7E:REQ:CJ:1:E8", "1")
 
     def test_request_ascii_rejects_wrong_board(self):
         FakeSerial.replies.append(b"7E:RES:2:CH0:0:0:CH1:0:0:CH2:0:0:CH3:0:0:E8")
@@ -92,7 +105,7 @@ class TransportTests(unittest.TestCase):
         started = time.monotonic()
         self.bus.send_ascii(b"7E:SET:CJ:1:0:1500:E8")
         self.assertLess(time.monotonic() - started, 0.1)
-        self.assertEqual(self.bus._serial.tx, [b"7E:SET:CJ:1:0:1500:E8"])
+        self.assertEqual(self.bus._serial.tx, [b"7E:SET:CJ:1:0:1500:E8\r\n"])
 
     def test_write_error_marks_possibly_sent(self):
         self.bus._serial.write_error = OSError("gone")
@@ -122,6 +135,25 @@ class TransportTests(unittest.TestCase):
         with self.assertRaises(ResponseTimeoutError) as caught:
             self.bus.modbus_write(bytes.fromhex("01 06 00 61 00 96 58 7A"))
         self.assertTrue(caught.exception.details["outcome_unknown"])
+
+    def test_modbus_read_holding_function_03_returns_values(self):
+        request = build_modbus_read_holding(1, 0x0060, 4)
+        body = bytes((1, 0x03, 8, 0, 10, 0, 20, 0, 250, 0, 255))
+        crc = modbus_crc16(body)
+        FakeSerial.replies.append(body + bytes((crc & 0xFF, crc >> 8)))
+        self.assertEqual(self.bus.modbus_read_holding(request, 4), [10, 20, 250, 255])
+        self.assertEqual(self.bus._serial.tx[-1], request)
+
+    def test_modbus_read_holding_rejects_wrong_length_or_crc(self):
+        request = build_modbus_read_holding(1, 0x0060, 4)
+        body = bytes((1, 0x03, 8, 0, 10, 0, 20, 0, 250, 0, 255))
+        crc = modbus_crc16(body)
+        FakeSerial.replies.append(body + bytes((crc & 0xFF, crc >> 8)))
+        with self.assertRaises(FrameError):
+            self.bus.modbus_read_holding(request, 2)
+        FakeSerial.replies.append(body + bytes(((crc & 0xFF) ^ 1, crc >> 8)))
+        with self.assertRaises(ChecksumError):
+            self.bus.modbus_read_holding(request, 4)
 
     def test_second_thread_cannot_open_same_port(self):
         errors = []

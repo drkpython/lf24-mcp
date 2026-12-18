@@ -120,6 +120,20 @@ def build_modbus_write_register(slave, register, value):
     return body + bytes((crc & 0xFF, crc >> 8))
 
 
+def build_modbus_read_holding(slave, register, count):
+    if isinstance(slave, bool) or not isinstance(slave, int) or not 1 <= slave <= 247:
+        raise InvalidRequestError("Modbus 从站地址必须在 1..247")
+    if isinstance(register, bool) or not isinstance(register, int) or not 0 <= register <= 0xFFFF:
+        raise InvalidRequestError("Modbus 寄存器地址必须在 0..0xFFFF")
+    if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 125:
+        raise InvalidRequestError("Modbus 读取寄存器数量必须在 1..125")
+    if register + count - 1 > 0xFFFF:
+        raise InvalidRequestError("Modbus 读取范围越过 0xFFFF")
+    body = struct.pack(">BBHH", slave, 0x03, register, count)
+    crc = modbus_crc16(body)
+    return body + bytes((crc & 0xFF, crc >> 8))
+
+
 def validate_modbus_write_response(request, response):
     """Accept only an exact 0x06 echo or a well-formed exception for this request."""
     expected_hex = request.hex(" ")
@@ -134,11 +148,44 @@ def validate_modbus_write_response(request, response):
             f"Modbus 从站地址不匹配：期望 {request[0]}，收到 {response[0]}",
             expected_hex, received_hex,
         )
-    if response[1] == 0x86 and len(response) == 5:
-        raise ModbusExceptionError(slave=response[0], function=0x06, exception_code=response[2])
+    if response[1] == (request[1] | 0x80) and len(response) == 5:
+        raise ModbusExceptionError(slave=response[0], function=request[1], exception_code=response[2])
     if len(response) == 8 and response == request:
         return response
     raise ModbusEchoError(
         "Modbus 0x06 响应与本次请求不完全一致（地址/功能码/寄存器/值/CRC）",
         expected_hex, received_hex,
     )
+
+
+def validate_modbus_read_response(request, response, count):
+    """Validate a function-0x03 reply and return `count` big-endian register values."""
+    expected_hex = request.hex(" ")
+    received_hex = response.hex(" ")
+    expected_length = 5 + 2 * count
+    if len(response) == 5 and response[1] == (request[1] | 0x80):
+        received_crc = response[-2] | (response[-1] << 8)
+        if modbus_crc16(response[:-2]) != received_crc:
+            raise ChecksumError("Modbus 异常响应 CRC 不正确", expected=expected_hex, received=received_hex)
+        if response[0] != request[0]:
+            raise ModbusEchoError("Modbus 异常响应从站不匹配", expected_hex, received_hex)
+        raise ModbusExceptionError(slave=response[0], function=request[1], exception_code=response[2])
+    if len(response) != expected_length:
+        raise FrameError(
+            f"Modbus 0x03 响应长度应为 {expected_length}，收到 {len(response)}",
+            expected=expected_hex, received=received_hex,
+        )
+    received_crc = response[-2] | (response[-1] << 8)
+    if modbus_crc16(response[:-2]) != received_crc:
+        raise ChecksumError("Modbus 0x03 响应 CRC 不正确", expected=expected_hex, received=received_hex)
+    if response[0] != request[0]:
+        raise ModbusEchoError("Modbus 0x03 从站地址不匹配", expected_hex, received_hex)
+    if response[1] != 0x03:
+        raise ModbusEchoError("Modbus 0x03 功能码不匹配", expected_hex, received_hex)
+    if response[2] != 2 * count:
+        raise FrameError(
+            f"Modbus 0x03 字节数应为 {2 * count}，收到 {response[2]}",
+            expected=expected_hex, received=received_hex,
+        )
+    data = response[3:-2]
+    return [int.from_bytes(data[offset:offset + 2], "big") for offset in range(0, len(data), 2)]

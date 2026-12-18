@@ -34,9 +34,9 @@ class Settings:
     max_rpm: int = MAX_RPM
     min_running_rpm: int = MIN_RUNNING_RPM
     max_light_raw: int = MAX_LIGHT_RAW
-    ascii_timeout_s: float = 1.0
-    modbus_timeout_s: float = 0.5
-    readback_delay_s: float = 0.05
+    ascii_timeout_s: float = 1.5
+    modbus_timeout_s: float = 0.8
+    readback_delay_s: float = 0.25
     lux_registers: tuple[int, ...] = LUX_REGISTERS
     slave_map: tuple[int, ...] = SLAVE_MAP
 

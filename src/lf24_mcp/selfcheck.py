@@ -3,10 +3,13 @@ from __future__ import annotations
 
 from .errors import InvalidRequestError, ModbusExceptionError, ModbusEchoError
 from .protocol import (
+    build_modbus_read_holding,
     build_modbus_write_register,
     build_stir_request_frame,
     build_stir_set_frame,
+    modbus_crc16,
     parse_stir_response,
+    validate_modbus_read_response,
     validate_modbus_write_response,
 )
 
@@ -58,6 +61,12 @@ def main():
         assert exc.details["exception_code"] == 2
     else:
         raise AssertionError("did not identify Modbus exception")
+    read_request = build_modbus_read_holding(1, 0x0060, 4)
+    assert read_request.hex(" ").upper() == "01 03 00 60 00 04 44 17"
+    body = bytes((1, 0x03, 8, 0, 10, 0, 20, 0, 250, 0, 255))
+    crc = modbus_crc16(body)
+    reply = body + bytes((crc & 0xFF, crc >> 8))
+    assert validate_modbus_read_response(read_request, reply, 4) == [10, 20, 250, 255]
     for bad_rpm in (-1, 1, 149, 3001):
         try:
             build_stir_set_frame("1", "0", bad_rpm)

@@ -9,11 +9,13 @@ from lf24_mcp.errors import (
 )
 from lf24_mcp.protocol import (
     build_modbus_write_register,
+    build_modbus_read_holding,
     build_stir_request_frame,
     build_stir_set_frame,
     modbus_crc16,
     parse_stir_response,
     validate_modbus_write_response,
+    validate_modbus_read_response,
 )
 
 SAMPLE = "7E:RES:1:CH0:1500:1495:CH1:800:795:CH2:0:0:CH3:2000:2000:E8"
@@ -94,6 +96,35 @@ class ProtocolTests(unittest.TestCase):
         frame = build_modbus_write_register(1, 0x0061, 150)
         with self.assertRaises(ModbusEchoError):
             validate_modbus_write_response(frame, bytes.fromhex("02 86 02 33 A1"))
+
+    def test_modbus_read_holding_request_and_reply(self):
+        request = build_modbus_read_holding(1, 0x0060, 4)
+        self.assertEqual(request.hex(" ").upper(), "01 03 00 60 00 04 44 17")
+        body = bytes((1, 0x03, 8, 0, 10, 0, 20, 0, 250, 0, 255))
+        crc = modbus_crc16(body)
+        response = body + bytes((crc & 0xFF, crc >> 8))
+        self.assertEqual(validate_modbus_read_response(request, response, 4), [10, 20, 250, 255])
+
+    def test_modbus_read_rejects_bad_crc_length_slave_function_count(self):
+        request = build_modbus_read_holding(1, 0x0060, 4)
+        body = bytearray((1, 0x03, 8, 0, 10, 0, 20, 0, 250, 0, 255))
+        crc = modbus_crc16(bytes(body))
+        good = bytes(body) + bytes((crc & 0xFF, crc >> 8))
+        with self.assertRaises(ChecksumError):
+            validate_modbus_read_response(request, good[:-1] + bytes((good[-1] ^ 1,)), 4)
+        with self.assertRaises(FrameError):
+            validate_modbus_read_response(request, good, 2)
+        wrong_slave = bytearray(good); wrong_slave[0] = 2; crc = modbus_crc16(bytes(wrong_slave[:-2])); wrong_slave[-2:] = bytes((crc & 0xFF, crc >> 8))
+        with self.assertRaises(ModbusEchoError):
+            validate_modbus_read_response(request, bytes(wrong_slave), 4)
+        wrong_func = bytearray(good); wrong_func[1] = 4; crc = modbus_crc16(bytes(wrong_func[:-2])); wrong_func[-2:] = bytes((crc & 0xFF, crc >> 8))
+        with self.assertRaises(ModbusEchoError):
+            validate_modbus_read_response(request, bytes(wrong_func), 4)
+        wrong_count = bytearray(good); wrong_count[2] = 6; crc = modbus_crc16(bytes(wrong_count[:-2])); wrong_count[-2:] = bytes((crc & 0xFF, crc >> 8))
+        with self.assertRaises(FrameError):
+            validate_modbus_read_response(request, bytes(wrong_count), 4)
+        with self.assertRaises(ModbusExceptionError):
+            validate_modbus_read_response(request, bytes.fromhex("01 83 02 C0 F1"), 4)
 
 
 if __name__ == "__main__":

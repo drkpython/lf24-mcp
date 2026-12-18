@@ -1,9 +1,9 @@
-"""Explicit hardware binding, hot-plug detection, and lifetime-locked buses."""
+"""Explicit hardware binding, hot-plug detection, and per-call locked serial access."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
-from contextlib import contextmanager
 import re
 import tempfile
 import threading
@@ -30,6 +30,10 @@ def _normalize_port(port):
     return port.strip().upper() if os.name == "nt" else port.strip()
 
 
+def _optional_text(value):
+    return value.strip() or None if isinstance(value, str) else value
+
+
 def _port_summary(info: ListPortInfo):
     return {
         "port": info.device,
@@ -50,14 +54,11 @@ def _is_ch340_candidate(info):
 
 
 def _fingerprint(info):
-    def optional_text(value):
-        return value.strip() or None if isinstance(value, str) else value
-
     return {
         "vid": info.vid,
         "pid": info.pid,
-        "serial_number": optional_text(info.serial_number),
-        "location": optional_text(info.location),
+        "serial_number": _optional_text(info.serial_number),
+        "location": _optional_text(info.location),
     }
 
 
@@ -65,13 +66,10 @@ def _matches(binding, info):
     fp = binding["fingerprint"]
     if info.vid != fp["vid"] or info.pid != fp["pid"]:
         return False
-    def optional_text(value):
-        return value.strip() or None if isinstance(value, str) else value
-
-    stored_serial, stored_location = optional_text(fp.get("serial_number")), optional_text(fp.get("location"))
-    if optional_text(info.serial_number) != stored_serial:
+    stored_serial, stored_location = _optional_text(fp.get("serial_number")), _optional_text(fp.get("location"))
+    if _optional_text(info.serial_number) != stored_serial:
         return False
-    if optional_text(info.location) != stored_location:
+    if _optional_text(info.location) != stored_location:
         return False
     # Re-locating a unit under a different COM name is allowed only when both
     # a non-null USB serial and physical location were recorded at bind time.
@@ -86,7 +84,6 @@ class DeviceManager:
         self.settings = settings
         self._lister = port_lister or serial.tools.list_ports.comports
         self._lock = threading.RLock()
-        self._buses = {}
         self.state_dir = settings.state_dir
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.registry_path = self.state_dir / "devices.json"
@@ -127,7 +124,7 @@ class DeviceManager:
         try:
             lock.acquire()
         except FileLockTimeout as exc:
-            raise RegistryBusyError("设备绑定文件正被另一个进程修改，请稍后重试。") from exc
+            raise RegistryBusyError("设备绑定文件正被另一个进程使用，请稍后重试。") from exc
         try:
             yield
         finally:
@@ -145,21 +142,8 @@ class DeviceManager:
                 return info
         return None
 
-    def _drop(self, device_id):
-        bus = self._buses.pop(device_id, None)
-        if bus is not None:
-            bus.close()
-
-    def invalidate(self, device_id, bus=None):
-        with self._lock:
-            current = self._buses.get(device_id)
-            if bus is None or current is bus:
-                self._drop(device_id)
-
     def close_all(self):
-        with self._lock:
-            for device_id in list(self._buses):
-                self._drop(device_id)
+        """No persistent handles: every open_bus call closes before returning."""
 
     def list_devices(self):
         with self._lock:
@@ -170,11 +154,8 @@ class DeviceManager:
                 claimed = set()
                 for device_id, binding in sorted(self._registry["devices"].items()):
                     info = self._find_info(binding, ports)
-                    cached = self._buses.get(device_id)
                     if info is not None:
                         claimed.add(_normalize_port(info.device))
-                        if cached is not None and _normalize_port(cached.port) != _normalize_port(info.device):
-                            self._drop(device_id)
                         devices.append({
                             "device_id": device_id,
                             "status": "online",
@@ -182,8 +163,6 @@ class DeviceManager:
                             **_port_summary(info),
                         })
                     else:
-                        if cached is not None:
-                            self._drop(device_id)
                         same_name = next(
                             (p for p in ports if _normalize_port(p.device) == _normalize_port(binding["port"])), None
                         )
@@ -194,7 +173,7 @@ class DeviceManager:
                             "last_known_port": binding["port"],
                             "hint": (
                                 "该串口现在不是绑定时的那台 CH340 设备，已拒绝自动操作；请核对后重新绑定。"
-                                if status == "identity_changed" else "设备未连接或换了 USB 位置；重新插入后可重试，若仍离线请重新绑定。"
+                                if status == "identity_changed" else "设备未连接或换了 USB 位置；可重新插入后重试，若仍离线请重新绑定。"
                             ),
                         })
                 unbound = []
@@ -259,13 +238,9 @@ class DeviceManager:
                 if device_id not in self._registry["devices"]:
                     raise DeviceNotFoundError(f"没有名为 {device_id} 的绑定。")
                 binding = self._registry["devices"][device_id]
-                # A port already owned by any live MCP process cannot be
-                # unbound: refuse instead of claiming a race-prone revoke.
-                cached = self._buses.get(device_id)
+                # Refuse to claim an unbind if another program currently owns
+                # this port. Our own operations hold the registry lock above.
                 guarded_ports = {binding["port"]}
-                if cached is not None:
-                    guarded_ports.add(cached.port)
-                    self._drop(device_id)
                 current = self._find_info(binding)
                 if current is not None:
                     guarded_ports.add(current.device)
@@ -281,7 +256,7 @@ class DeviceManager:
                     for guard in reversed(guards):
                         guard.release()
                     raise DeviceBusyError(
-                        f"{device_id} 的串口正被另一个 MCP 进程占用，无法解绑；请先关闭那个会话。",
+                        f"{device_id} 的串口正被另一个进程占用，无法解绑；请先关闭那个程序。",
                         device_id=device_id,
                     ) from exc
                 try:
@@ -295,23 +270,25 @@ class DeviceManager:
                         guard.release()
                 return {"device_id": device_id, "removed_binding": binding}
 
-    def get_bus(self, device_id):
+    @contextmanager
+    def open_bus(self, device_id):
+        """Open, validate identity, perform one tool call's I/O, then close.
+
+        The registry lock and per-port lock are held for this entire call. It
+        serializes all our hardware operations across processes without holding
+        COM3 forever while the MCP process is idle.
+        """
         with self._lock:
             with self._registry_guard():
                 self._reload()
                 binding = self._registry["devices"].get(device_id)
-                cache = self._buses.get(device_id)
                 if binding is None:
-                    if cache is not None:
-                        self._drop(device_id)
                     raise DeviceNotFoundError(
                         f"没有绑定名为 {device_id} 的设备。请先调用 list_devices，并在用户确认端口后 bind_device。"
                     )
                 ports = self._ports()
                 info = self._find_info(binding, ports)
                 if info is None:
-                    if cache is not None:
-                        self._drop(device_id)
                     same_name = next(
                         (p for p in ports if _normalize_port(p.device) == _normalize_port(binding["port"])), None
                     )
@@ -324,12 +301,8 @@ class DeviceManager:
                         f"{device_id} 当前离线或不在原 USB 位置。若刚拔出，请重新插入；不会自动重发结果未知的写入。",
                         device_id=device_id,
                     )
-                if cache is not None and (
-                    not cache.is_open or _normalize_port(cache.port) != _normalize_port(info.device)
-                ):
-                    self._drop(device_id)
-                    cache = None
-                if cache is None:
-                    cache = SerialBus(info.device, self.settings)
-                    self._buses[device_id] = cache
-                return cache
+                bus = SerialBus(info.device, self.settings)
+                try:
+                    yield bus
+                finally:
+                    bus.close()

@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from pathlib import Path
 import tempfile
 import unittest
@@ -22,11 +23,15 @@ def positions_for(block, target=800, actual=795):
 
 
 class FakeBus:
-    def __init__(self, manager=None, device_id=None):
+    def __init__(self):
         self.port = "COM3"
         self.sent = []
         self.requests = []
         self.modbus = []
+        self.read_requests = []
+        self.light_values = {slave: [0, 0, 0, 0] for slave in range(1, 7)}
+        self.force_readback = {}
+        self.fail_read_slave = None
         self.read_target = 800
         self.read_actual = 795
         self.fail_read_block = None
@@ -34,8 +39,6 @@ class FakeBus:
         self.fail_modbus_at = None
         self.modbus_error = None
         self.send_error = None
-        self.manager = manager
-        self.device_id = device_id
 
     def send_ascii(self, frame):
         self.sent.append(frame)
@@ -56,19 +59,39 @@ class FakeBus:
             self.fail_modbus_at is None or len(self.modbus) == self.fail_modbus_at
         ):
             raise self.modbus_error
+        slave = frame[0]
+        register = int.from_bytes(frame[2:4], "big")
+        value = int.from_bytes(frame[4:6], "big")
+        if slave in self.light_values and 0x60 <= register <= 0x63:
+            self.light_values[slave][register - 0x60] = value
         return frame
+
+    def modbus_read_holding(self, frame, count):
+        self.read_requests.append(frame)
+        slave = frame[0]
+        start = int.from_bytes(frame[2:4], "big")
+        if slave == self.fail_read_slave:
+            raise ResponseTimeoutError("modbus read timeout")
+        values = list(self.light_values[slave][start - 0x60:start - 0x60 + count])
+        for index, forced in self.force_readback.get(slave, {}).items():
+            if 0 <= index < len(values):
+                values[index] = forced
+        return values
 
 
 class FakeManager:
     def __init__(self, bus):
         self.bus = bus
-        self.invalidated = []
+        self.opened = 0
+        self.closed = 0
 
-    def get_bus(self, device_id):
-        return self.bus
-
-    def invalidate(self, device_id, bus=None):
-        self.invalidated.append((device_id, bus))
+    @contextmanager
+    def open_bus(self, device_id):
+        self.opened += 1
+        try:
+            yield self.bus
+        finally:
+            self.closed += 1
 
 
 class OperationsTests(unittest.TestCase):
@@ -82,12 +105,15 @@ class OperationsTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_read_all_blocks_exact(self):
+    def test_read_all_blocks_exact_and_port_is_reopened_per_call(self):
         payload, error = self.ops.read_stirring("LF24-1", "all")
         self.assertFalse(error)
         self.assertEqual(payload["status"], "read_ok")
         self.assertEqual(len(payload["positions"]), 24)
         self.assertEqual(len(self.bus.requests), 6)
+        self.assertEqual((self.manager.opened, self.manager.closed), (1, 1))
+        self.ops.read_stirring("LF24-1", "1")
+        self.assertEqual((self.manager.opened, self.manager.closed), (2, 2))
 
     def test_read_error_is_top_level_error_with_evidence(self):
         self.bus.wrong_board_block = "2"
@@ -98,18 +124,20 @@ class OperationsTests(unittest.TestCase):
         self.assertTrue(payload["errors"])
 
     def test_set_stirring_sends_once_then_verifies_target(self):
-        self.bus.read_target = 800
         payload, error = self.ops.set_stirring("LF24-1", "all", "1", 800)
         self.assertFalse(error)
         self.assertEqual(self.bus.sent, [b"7E:SET:CJ:all:1:800:E8"])
+        self.assertEqual(self.bus.requests[0][0], b"7E:REQ:CJ:1:E8")
         self.assertEqual(len(self.bus.requests), 6)
         self.assertEqual(payload["status"], "target_verified")
         self.assertTrue(payload["command_sent"])
         self.assertTrue(payload["target_verified"])
         self.assertEqual(len(payload["positions"]), 6)
-        self.assertFalse(payload["actual_at_target_now"])  # 795 != 800, no fake settled claim.
+        self.assertFalse(payload["actual_at_target_now"])
+        self.assertTrue(payload["wire_bytes_hex"].endswith("0d 0a"))
+        self.assertEqual((self.manager.opened, self.manager.closed), (1, 1))
 
-    def test_set_stirring_target_mismatch_is_error_and_not_retried(self):
+    def test_set_stirring_mismatch_is_error_and_not_retried(self):
         self.bus.read_target = 0
         payload, error = self.ops.set_stirring("LF24-1", "1", "all", 1500)
         self.assertTrue(error)
@@ -136,7 +164,7 @@ class OperationsTests(unittest.TestCase):
         self.assertIsNone(payload["command_sent"])
         self.assertEqual(len(self.bus.sent), 1)
         self.assertEqual(self.bus.requests, [])
-        self.assertTrue(self.manager.invalidated)
+        self.assertEqual((self.manager.opened, self.manager.closed), (1, 1))
 
     def test_send_failure_before_bytes_has_uniform_fields(self):
         self.bus.send_error = TransportError("reset buffer failed", possibly_sent=False)
@@ -145,7 +173,6 @@ class OperationsTests(unittest.TestCase):
         self.assertFalse(payload["ok"])
         self.assertEqual(payload["status"], "send_failed")
         self.assertFalse(payload["command_sent"])
-        self.assertTrue(self.manager.invalidated)
 
     def test_both_all_sends_confirmed_frame_and_verifies_24_positions(self):
         payload, error = self.ops.set_stirring("LF24-1", "all", "all", 800)
@@ -167,64 +194,120 @@ class OperationsTests(unittest.TestCase):
             self.assertFalse(error, payload)
             self.assertTrue(payload["actual_at_target_now"])
 
-    def test_light_success_requires_every_echo_but_not_optical_measurement(self):
-        payload, error = self.ops.set_block_light("LF24-1", "1", 150)
-        self.assertFalse(error)
-        self.assertTrue(payload["ok"])
-        self.assertTrue(payload["register_write_verified"])
-        self.assertFalse(payload["optical_output_verified"])
-        self.assertEqual(len(self.bus.modbus), 4)
-        self.assertEqual(
-            [frame.hex(" ").upper() for frame in self.bus.modbus],
-            [
-                "01 06 00 60 00 96 09 BA", "01 06 00 61 00 96 58 7A",
-                "01 06 00 62 00 96 A8 7A", "01 06 00 63 00 96 F9 BA",
-            ],
-        )
-
-    def test_light_all_blocks_is_24_writes(self):
-        payload, error = self.ops.set_block_light("LF24-1", "all", 150)
-        self.assertFalse(error)
-        self.assertEqual(payload["expected_register_writes"], 24)
-        self.assertEqual(payload["completed_register_writes"], 24)
-        self.assertEqual(self.bus.modbus[0][0], 1)
-        self.assertEqual(self.bus.modbus[-1][0], 6)
-
-    def test_light_max_255_accepted_and_256_rejected(self):
-        payload, error = self.ops.set_block_light("LF24-1", "1", 255)
+    def test_read_lights_all_blocks_and_single_block(self):
+        self.bus.light_values = {
+            1: [10, 20, 30, 40], 2: [50, 60, 70, 80], 3: [90, 100, 110, 120],
+            4: [130, 140, 150, 160], 5: [170, 180, 190, 200], 6: [210, 220, 230, 240],
+        }
+        payload, error = self.ops.read_lights("LF24-1", "all")
         self.assertFalse(error, payload)
-        before = len(self.bus.modbus)
-        with self.assertRaises(InvalidRequestError):
-            self.ops.set_block_light("LF24-1", "1", 256)
-        self.assertEqual(len(self.bus.modbus), before)
+        self.assertEqual(len(payload["blocks"]), 6)
+        self.assertEqual(payload["blocks"][0]["channels"], {"CH1": 10, "CH2": 20, "CH3": 30, "CH4": 40})
+        self.assertEqual(payload["blocks"][5]["channels"]["CH4"], 240)
+        self.assertEqual(len(self.bus.read_requests), 6)
+        self.assertEqual(self.bus.read_requests[0].hex(" ").upper(), "01 03 00 60 00 04 44 17")
+        self.assertTrue(payload["blocks"][0]["readback_ok"])
 
-    def test_light_partial_failure_is_error_and_stops_further_writes(self):
+    def test_read_lights_partial_is_error(self):
+        self.bus.fail_read_slave = 2
+        payload, error = self.ops.read_lights("LF24-1", "all")
+        self.assertTrue(error)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["status"], "partial")
+        self.assertEqual(len(payload["blocks"]), 5)
+
+    def test_single_channel_light_writes_only_one_register_and_reads_back(self):
+        payload, error = self.ops.set_lights("LF24-1", "2", "CH2", 150)
+        self.assertFalse(error, payload)
+        self.assertEqual(self.bus.modbus, [build_modbus_write_register(2, 0x0061, 150)])
+        self.assertEqual(self.bus.light_values[2], [0, 150, 0, 0])
+        self.assertEqual(len(self.bus.read_requests), 1)
+        self.assertEqual(payload["status"], "register_values_verified")
+        self.assertTrue(payload["register_write_verified"])
+        self.assertTrue(payload["register_readback_verified"])
+        self.assertFalse(payload["optical_output_verified"])
+        self.assertEqual(payload["readback"][0]["channels"]["CH2"], 150)
+
+    def test_all_channels_of_one_block_write_all_four_then_readback(self):
+        payload, error = self.ops.set_lights("LF24-1", "1", "all", 255)
+        self.assertFalse(error, payload)
+        self.assertEqual(len(self.bus.modbus), 4)
+        self.assertEqual(self.bus.light_values[1], [255, 255, 255, 255])
+        self.assertEqual(len(self.bus.read_requests), 1)
+        self.assertTrue(payload["register_readback_verified"])
+
+    def test_all_blocks_all_channels_is_24_writes_then_six_readbacks(self):
+        payload, error = self.ops.set_lights("LF24-1", "all", "all", 123)
+        self.assertFalse(error, payload)
+        self.assertEqual(len(self.bus.modbus), 24)
+        self.assertEqual(len(self.bus.read_requests), 6)
+        self.assertEqual(self.bus.light_values[6], [123, 123, 123, 123])
+        self.assertEqual(payload["status"], "register_values_verified")
+
+    def test_all_blocks_one_channel_is_six_writes(self):
+        payload, error = self.ops.set_lights("LF24-1", "all", "CH4", 200)
+        self.assertFalse(error, payload)
+        self.assertEqual(len(self.bus.modbus), 6)
+        self.assertTrue(all(frame[0] in range(1, 7) and int.from_bytes(frame[2:4], "big") == 0x63 for frame in self.bus.modbus))
+        self.assertEqual(len(self.bus.read_requests), 6)
+        self.assertTrue(payload["register_readback_verified"])
+
+    def test_set_block_light_alias_sets_all_four(self):
+        payload, error = self.ops.set_block_light("LF24-1", "1", 150)
+        self.assertFalse(error, payload)
+        self.assertEqual(len(self.bus.modbus), 4)
+        self.assertEqual(self.bus.light_values[1], [150, 150, 150, 150])
+        self.assertEqual(payload["status"], "register_values_verified")
+
+    def test_light_partial_write_failure_is_error_and_no_readback_claim(self):
         self.bus.fail_modbus_at = 2
         self.bus.modbus_error = ModbusExceptionError(1, 0x06, 2)
-        payload, error = self.ops.set_block_light("LF24-1", "1", 150)
+        payload, error = self.ops.set_lights("LF24-1", "1", "all", 150)
         self.assertTrue(error)
         self.assertFalse(payload["ok"])
         self.assertEqual(payload["status"], "partial")
         self.assertEqual(payload["completed_register_writes"], 1)
         self.assertFalse(payload["outcome_unknown"])
+        self.assertFalse(payload["register_readback_verified"])
         self.assertEqual(len(self.bus.modbus), 2)
-        self.assertIn("failure", payload)
+        self.assertEqual(self.bus.read_requests, [])
 
     def test_light_timeout_is_outcome_unknown(self):
         self.bus.modbus_error = ResponseTimeoutError("timeout", outcome_unknown=True)
-        payload, error = self.ops.set_block_light("LF24-1", "1", 150)
+        payload, error = self.ops.set_lights("LF24-1", "1", "CH1", 150)
         self.assertTrue(error)
         self.assertFalse(payload["ok"])
         self.assertEqual(payload["status"], "outcome_unknown")
         self.assertEqual(payload["completed_register_writes"], 0)
         self.assertTrue(payload["outcome_unknown"])
+
+    def test_light_readback_mismatch_is_error_even_when_echo_succeeded(self):
+        self.bus.force_readback = {1: {1: 0}}
+        payload, error = self.ops.set_lights("LF24-1", "1", "CH2", 150)
+        self.assertTrue(error)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["status"], "readback_mismatch")
+        self.assertTrue(payload["register_write_verified"])
+        self.assertFalse(payload["register_readback_verified"])
+        self.assertEqual(payload["readback_mismatches"][0]["readback"], 0)
+
+    def test_light_readback_failure_is_error_not_retry(self):
+        self.bus.fail_read_slave = 1
+        payload, error = self.ops.set_lights("LF24-1", "1", "CH1", 150)
+        self.assertTrue(error)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["status"], "readback_failed")
+        self.assertTrue(payload["register_write_verified"])
+        self.assertFalse(payload["register_readback_verified"])
         self.assertEqual(len(self.bus.modbus), 1)
+        self.assertTrue(payload["readback_errors"])
 
     def test_invalid_light_channel_or_value_rejected_before_serial(self):
-        for value in (-1, 256, True, "150"):
+        for channel, value in [("CH0", 10), ("ch1", 10), ("all", -1), ("CH1", 256), ("CH1", True), ("CH1", "150")]:
             with self.assertRaises(InvalidRequestError):
-                self.ops.set_block_light("LF24-1", "1", value)
+                self.ops.set_lights("LF24-1", "1", channel, value)
         self.assertEqual(self.bus.modbus, [])
+        self.assertEqual(self.manager.opened, 0)
 
 
 if __name__ == "__main__":

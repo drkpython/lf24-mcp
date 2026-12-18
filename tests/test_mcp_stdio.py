@@ -29,14 +29,14 @@ class HardwareMcpStdioTests(unittest.TestCase):
     def test_handshake_tools_and_llm_instructions(self):
         async def check(session, init, tmp):
             self.assertEqual(init.serverInfo.name, "lf24-mcp")
-            self.assertEqual(init.serverInfo.version, "0.3.1")
+            self.assertEqual(init.serverInfo.version, "0.3.2")
             instructions = init.instructions or ""
-            for phrase in ("REAL laboratory instrument", "24 stirring positions", "WHOLE-BLOCK ONLY", "NO ACK", "150 through 3000", "outcome unknown"):
+            for phrase in ("REAL laboratory instrument", "24 stirring positions", "CRLF", "NO ACK", "150 through 3000", "Modbus function 0x03", "register_values_verified", "outcome unknown"):
                 self.assertIn(phrase, instructions)
             listing = await session.list_tools()
             self.assertEqual(
                 {t.name for t in listing.tools},
-                {"list_devices", "bind_device", "unbind_device", "read_stirring", "set_stirring", "set_block_light"},
+                {"list_devices", "bind_device", "unbind_device", "read_stirring", "set_stirring", "read_lights", "set_lights", "set_block_light"},
             )
             by_name = {t.name: t for t in listing.tools}
             for tool in listing.tools:
@@ -49,7 +49,9 @@ class HardwareMcpStdioTests(unittest.TestCase):
             self.assertTrue(by_name["set_stirring"].annotations.destructiveHint)
             self.assertTrue(by_name["list_devices"].annotations.idempotentHint)
             self.assertTrue(by_name["read_stirring"].annotations.idempotentHint)
-            for write_name in ("bind_device", "unbind_device", "set_stirring", "set_block_light"):
+            self.assertTrue(by_name["read_lights"].annotations.idempotentHint)
+            self.assertEqual(set(by_name["set_lights"].inputSchema["properties"]["channel"]["enum"]), {"CH1", "CH2", "CH3", "CH4", "all"})
+            for write_name in ("bind_device", "unbind_device", "set_stirring", "set_lights", "set_block_light"):
                 self.assertFalse(by_name[write_name].annotations.idempotentHint, write_name)
 
         self.run_session(check)
@@ -92,6 +94,9 @@ class HardwareMcpStdioTests(unittest.TestCase):
             result = await session.call_tool("set_stirring", {"device_id": "LF24-1", "block": "1", "ch": "0", "rpm": 1})
             self.assertTrue(result.isError)
             self.assertFalse(result.structuredContent["ok"])
+            self.assertEqual(result.structuredContent["error_code"], "invalid_request")
+            result = await session.call_tool("set_lights", {"device_id": "LF24-1", "block": "1", "channel": "CH0", "value": 100})
+            self.assertTrue(result.isError)
             self.assertEqual(result.structuredContent["error_code"], "invalid_request")
 
         self.run_session(check)
