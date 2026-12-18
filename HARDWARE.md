@@ -1,13 +1,16 @@
 # LF24 硬件模型、协议与工具约定
 
-LF24 MCP v0.4.2 的技术说明。MCP 初始化 `instructions`、工具描述、[AGENTS.md](AGENTS.md) 和本文使用同一套规则。协议依据设备工程师的 `serial_ctl.py`、`lf24_light.py` 与 [DominicQin/LF24-MCP](https://github.com/DominicQin/LF24-MCP) 最新版，以及设备负责人确认的量程与多设备绑定方案。
+LF24 MCP v0.4.3 的技术说明。MCP 初始化 `instructions`、工具描述、[AGENTS.md](AGENTS.md) 和本文使用同一套规则。协议依据设备工程师的 `serial_ctl.py`、`lf24_light.py` 与 [DominicQin/LF24-MCP](https://github.com/DominicQin/LF24-MCP) 最新版，以及设备负责人确认的量程与多设备绑定方案。
 
 把论文条件转成设备调用时，还必须遵守 [AGENT_WORKFLOW.md](AGENT_WORKFLOW.md)：区分可直接控制并回读的条件、只能近似的条件、以及接口未提供/未验证的条件；不能把机械条件或灯光寄存器设定称为论文完整复刻，也不能把人在回路执行称为无人自主闭环。
+
+用户用“第几排第几个眼、左上角、整个 Block”等口语描述位置时，必须遵守 [PHYSICAL_LAYOUT.md](PHYSICAL_LAYOUT.md) 的实体布局和澄清规则。对外通道是 CH1–CH4，不存在 CH5；物理坐标只用于把口语定位换算成一个 `Block + CH` 或一个明确的 Block 范围，不改变任何底层映射代码。
 
 ## 一、物理模型
 
 - LF24 是并联光化学反应器，磁搅和光源共用同一条 USB-CH340 串口：**115200 8N1**。RS-485 方向由硬件自动处理。
 - **6 个 Block（1–6）**。每个 Block 包含 **1 块磁搅板 + 1 块光源控制板**。
+- **实体排布（操作者正面）**：2 个 Block 排 ×每排3个 Block；靠后第一排从左到右 Block1–3，靠前第二排从左到右 Block4–6。每个 Block 四眼为 2×2：左上 CH1、右上 CH2、左下 CH3、右下 CH4。24 个眼因此形成4个横向眼排、每排6眼；口语“第一排第五个眼”= Block3/CH1，不是 Block2/CH1。完整表、整块语义和口语解析见 [PHYSICAL_LAYOUT.md](PHYSICAL_LAYOUT.md)。
 - 两种板都有 4 个通道。**所有面向智能体的通道统一叫 CH1–CH4**。
   - 光源 Modbus：`CH1..CH4` 对应保持寄存器 `0x0060..0x0063`。
   - 磁搅板底层 CJ 协议使用 `CH0..CH3`；MCP 转换：`MCP CH1 = 硬件 CH0`、`CH2=CH1`、`CH3=CH2`、`CH4=CH3`。
@@ -64,7 +67,7 @@ LF24 MCP v0.4.2 的技术说明。MCP 初始化 `instructions`、工具描述、
 - `scan_ports` 返回每个端口的 `probe.stirrer/light/lf24/errors`、识别后的 `device_id`/`auto_bound`，以及 `auto_bound`/`removed_old_ids` 汇总。`probe.stirrer=true` 是自动绑定的必要条件；`light=true` 但 `stirrer=false` 只给 `light_only_candidate=true`。
 - `get_stirrer`/`get_lights` 的 `ok=true` 仅在全部请求块成功时出现；部分块失败为 `partial`、全部失败为 `failed`，均 `isError=true` 并保留已读结果和 `errors`。
 
-## 六、对外工具（v0.4.2，方案A）
+## 六、对外工具（v0.4.3，方案A）
 
 标准工具名向工程师习惯对齐，但**所有设备相关工具必须有 `device_id`**：
 

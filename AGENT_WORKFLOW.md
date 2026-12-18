@@ -2,6 +2,8 @@
 
 This guide is for an LLM/agent that intends to turn a paper or an experimental goal into real LF24 operations. It is a usage doctrine, not a description of extra automation inside the MCP server.
 
+For colloquial positions (“第一排第五个眼”, “整个 Block”, “左边那排”), first apply the user-confirmed physical layout in [PHYSICAL_LAYOUT.md](PHYSICAL_LAYOUT.md). Match the physical eye row and column to an exact `Block + CH`, distinguish a single eye from a whole Block/row/machine, and echo both descriptions before writing. Do not infer a row/column arrangement from Block numbers alone and never invent CH5.
+
 ## 1. Who does what
 
 **Implemented and enforced by the LF24 MCP server**
