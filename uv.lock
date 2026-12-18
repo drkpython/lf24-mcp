@@ -354,7 +354,7 @@ wheels = [
 
 [[package]]
 name = "lf24-mcp"
-version = "0.4.3"
+version = "0.4.4"
 source = { editable = "." }
 dependencies = [
     { name = "filelock" },

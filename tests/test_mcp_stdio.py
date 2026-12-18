@@ -29,9 +29,9 @@ class HardwareMcpStdioTests(unittest.TestCase):
     def test_handshake_tools_and_llm_instructions(self):
         async def check(session, init, tmp):
             self.assertEqual(init.serverInfo.name, "lf24-mcp")
-            self.assertEqual(init.serverInfo.version, "0.4.3")
+            self.assertEqual(init.serverInfo.version, "0.4.4")
             instructions = init.instructions or ""
-            for phrase in ("REAL parallel photochemical reactor", "CH1..CH4", "200..3000", "CRLF", "SET has no ACK", "scan_ports", "LF24-COM3", "Modbus function 0x03", "register_values_verified", "200 ms", "PLANNING AND CLAIM BOUNDARY", "NOT full literature replication", "verify intended light registers to 0 BEFORE starting stirrers"):
+            for phrase in ("REAL parallel photochemical reactor", "CH1..CH4", "200..3000", "CRLF", "SET has no ACK", "scan_ports", "LF24-COM3", "Modbus function 0x03", "register_values_verified", "200 ms", "PLANNING AND CLAIM BOUNDARY", "NOT full literature replication", "stirrers set and confirmed first, then lights set and confirmed", "external chiller", "electrical power only"):
                 self.assertIn(phrase, instructions)
             listing = await session.list_tools()
             names = {t.name for t in listing.tools}
@@ -82,7 +82,9 @@ class HardwareMcpStdioTests(unittest.TestCase):
             self.assertIn("LF24-COM3", payload["ports"])
             self.assertEqual(payload["workflow_reference"], "AGENT_WORKFLOW.md")
             self.assertIn("never call partial mechanical or raw-light execution full literature replication", payload["planning_boundary"])
-            self.assertIn("verify intended lights are 0 before starting stirrers", payload["planning_boundary"])
+            self.assertIn("there is no special lights-off-first ordering rule", payload["planning_boundary"])
+            self.assertIn("external chiller", payload["planning_boundary"])
+            self.assertIn("electrical-drive/raw-setting fraction", payload["ranges"]["light_raw"])
 
         self.run_session(check)
 

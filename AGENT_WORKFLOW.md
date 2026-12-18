@@ -27,8 +27,8 @@ For colloquial positions (“第一排第五个眼”, “整个 Block”, “�
 **Not implemented by this repository**
 
 - Literature retrieval, DOI validation, paper summarisation, scientific planning or autonomous hypothesis generation.
-- Photometric measurement, wavelength/spectrum sensing, optical uniformity or absolute mW calibration.
-- Timed start/stop, temperature/pH/atmosphere control, sample analysis or feedback-driven optimisation.
+- Photometric measurement, wavelength/spectrum sensing, optical uniformity or optical-power/irradiance calibration. Only electrical power data may be supplied; electrical power and optical power are different quantities.
+- External chiller/coolant control or flow/temperature interlock. High-power configurations may require external water cooling; the MCP cannot verify it. Timed start/stop, temperature/pH/atmosphere control, sample analysis or feedback-driven optimisation are also not implemented.
 - A durable experiment/audit database with provenance, user confirmation signatures or GLP records. Preserve such evidence in the conversation or the user's own lab system; do not claim the MCP server stores it.
 - Unattended end-to-end scientific discovery. Current operation is agent-assisted, human-confirmed execution of the capabilities exposed by the tools.
 
@@ -58,10 +58,10 @@ Record at least:
 |---|---|---|
 | Stirring setpoint | `set_stirrer(device_id, block, channel=1..4/"all", rpm)` accepts `0` or `200..3000`; `get_stirrer` returns target and actual RPM, with public channels CH1–CH4 mapped from hardware CJ CH0–CH3 | "Set target RPM and read back target/actual" — not "motor has reached steady state" unless repeated readings show it |
 | Light channel level | Each light slave has CH1–CH4 registers 0–255; `get_lights` reads current settings, `set_lights` writes and reads back | "Set raw brightness register to N and read it back" — register value is not a measured optical power |
-| Wavelength / spectrum | No wavelength/spectrum parameter or readback is exposed. Do not infer it from "white", raw brightness, or the 5000 mW rating | "Unsupported/unverified by the MCP interface; needs external datasheet/engineer confirmation" |
-| mW irradiance / optical uniformity | Per-source rating context is up to 5000 mW at setting 255; linear mW conversion is approximate. No photometric calibration or spatial measurement is provided | "Set to the requested raw level as an approximation; actual irradiance not verified" |
+| Wavelength / spectrum | The MCP itself exposes no wavelength/spectrum parameter or readback. For an agent-enabled order, use the customer-specific BOM/configuration profile supplied for that exact instrument (theoretical electrical data, wavelength table, actual wavelength distribution per Block). If no profile is loaded or a value is missing, report unknown; do not infer it from "white", raw brightness, electrical rating or another customer's configuration | "Configured wavelength per customer BOM = ..." only from that profile; otherwise "not known from the MCP interface, needs customer-specific BOM/engineer confirmation" |
+| Electrical power / irradiance / optical uniformity | The supplied rating may be **electrical power** only (for example max electrical power per source), not optical power or irradiance. Do not equate electrical power with optical power or convert it to mW/cm². If the customer BOM gives optical/irradiance calibration, use those values and their stated vessel/height conditions; otherwise optical output is unknown and unverified | "Set raw level / electrical drive fraction approximately; optical power and irradiance are not measured or verified" |
 | Timing / repeated dosing / automated stop | No timer, profile or closed-loop schedule tool exists. Normal `set_stirrer(..., rpm=0)` or `set_lights(..., value=0)` are manual writes | "Not automated by this MCP"; never promise a future automatic stop that was not scheduled |
-| Temperature, pH, atmosphere, sampling | Not exposed by these tools | "Outside LF24 MCP; arrange and verify separately" |
+| Temperature, pH, atmosphere, sampling, external cooling | Not exposed or controlled by these tools. High-power configurations may require an external chiller; the MCP cannot verify coolant flow/temperature. The operator must confirm cooling readiness before high brightness or long runs according to the customer BOM | "Outside LF24 MCP; operator must verify separately" |
 
 ### D. Classify each dimension explicitly
 
@@ -81,7 +81,7 @@ Before the first write, show:
 - Exact blocks/channels/value to set, what each is based on, and which conditions cannot be mapped.
 - Any current state needed to interpret the plan (for example whether lights are on).
 - At least these distinct choices when optical conditions do not match:
-  1. **Mechanical-only subset:** set the matched stirring channels; if the plan requires lights off, first read the current light registers with `get_lights`, set any nonzero intended channels to `0` and confirm via readback **before** changing stirrer targets. If zeroing is not confirmed, do not start the stirrers. `set_stirrer` alone never changes lights and does not guarantee existing lights are off.
+  1. **Mechanical-only subset:** set the matched stirring channels; if the plan also requires lights off, read the current light registers, set the intended channels to `0` and confirm readback. Use the one common order: stirring first, lights after (the product does not require lights-off before stirring). `set_stirrer` alone never changes lights and does not guarantee existing lights are off. If only some channels should change, do not touch the others.
   2. **Approximate light setting:** use a user-provided raw value 0..255, clearly labelled as not matching the paper's wavelength/irradiance.
   3. **No hardware write:** provide comparison/plan only.
 
@@ -92,7 +92,7 @@ Do not start the reaction from a general "reproduce this paper" instruction if t
 - Use canonical tools and pass the confirmed `device_id` on every call.
 - Prefer `set_channel` when the user authorized the same-numbered stirrer and light channel together: it sets/confirms stirring first and only then sets/reads the light.
 - Use `apply_all` only if the user explicitly authorized all stirring channels AND all lights; it is sequential, not atomic. If stirring fails, lights are not touched; if light phase fails after stirring is confirmed, the stirring change remains and the overall result is `isError=true`.
-- For a mechanical-only subset where the user requested lights off, explicitly zero the intended light channels and verify readback **before** starting stirring. If only some channels should run, do not inadvertently zero or change the other channels unless the chosen plan says so. Because `set_channel`/`apply_all` write stirrers before lights, do not use them for a lights-off plan when lights may currently be on; use the explicit safe order `get_lights → set_lights(0) → confirm readback → set_stirrer`.
+- Use one ordering everywhere: set and confirm stirrers first, then set and confirm lights. This matches `set_channel`/`apply_all`; for a separate mechanical-only + lights-off plan, do `set_stirrer` then `set_lights(0)` as well (the product treats lights-off/stirring order as not safety-significant). Do not let the two calls overlap; the server serializes any calls on one device. Report the actual order and any partial failure.
 - Inspect returned status fields. Magnet: `target_verified=true` and `isError=false` for target confirmation; actual speed is `actual_rpm`/`actual_at_target_now`, not guaranteed settled. Lights: only `status="register_values_verified"` is success; `optical_output_verified` is always false.
 - On `isError=true`, do not continue dependent steps or automatically resend. Report the completed/partial/unknown portion with the returned error codes and evidence. A transport timeout can leave hardware state unknown.
 
@@ -104,7 +104,7 @@ Do not start the reaction from a general "reproduce this paper" instruction if t
 
 - "The paper experiment was fully reproduced" when wavelength/spectrum, irradiance, timing or other conditions were not matched or measured.
 - "Fully autonomous/unattended closed loop" when a human chose the option or when there is no result feedback/adaptive next round. The current path is **literature-assisted planning → physical constraint check → human confirmation → controlled execution**. It is not an autonomous scientist and not a verified dry-wet optimisation loop.
-- "Brightness 255 means the paper received exactly 5000 mW" — it is the full setting; 5000 mW is a per-source rating context, not a measured optical output or a calibrated linear scale.
+- "Brightness 255 means the paper received exactly 5000 mW" or "50% brightness means half the optical power" — the supplied rating may be electrical power only; it is not a measured optical output, irradiance or calibrated linear scale. A percentage/“一半” can be treated as an approximate electrical-drive/raw-setting fraction for conversation, but label it as an assumption and check the customer BOM rather than hard-coding a physical equivalence.
 - "Reaction succeeded/performance improved" from host setpoints alone. MCP returns control settings, not chemical results.
 - "All agents were tested" unless that actual client session was run. The protocol is MCP stdio and has compatibility checks; report only tested clients/versions as tested.
 - "The device identifies its own serial number/spectrum/temperature" — no such readback is exposed here. Identity is software bound to port/USB descriptors.

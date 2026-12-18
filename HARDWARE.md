@@ -1,6 +1,6 @@
 # LF24 硬件模型、协议与工具约定
 
-LF24 MCP v0.4.3 的技术说明。MCP 初始化 `instructions`、工具描述、[AGENTS.md](AGENTS.md) 和本文使用同一套规则。协议依据设备工程师的 `serial_ctl.py`、`lf24_light.py` 与 [DominicQin/LF24-MCP](https://github.com/DominicQin/LF24-MCP) 最新版，以及设备负责人确认的量程与多设备绑定方案。
+LF24 MCP v0.4.4 的技术说明。MCP 初始化 `instructions`、工具描述、[AGENTS.md](AGENTS.md) 和本文使用同一套规则。协议依据设备工程师的 `serial_ctl.py`、`lf24_light.py` 与 [DominicQin/LF24-MCP](https://github.com/DominicQin/LF24-MCP) 最新版，以及设备负责人确认的量程与多设备绑定方案。
 
 把论文条件转成设备调用时，还必须遵守 [AGENT_WORKFLOW.md](AGENT_WORKFLOW.md)：区分可直接控制并回读的条件、只能近似的条件、以及接口未提供/未验证的条件；不能把机械条件或灯光寄存器设定称为论文完整复刻，也不能把人在回路执行称为无人自主闭环。
 
@@ -15,7 +15,7 @@ LF24 MCP v0.4.3 的技术说明。MCP 初始化 `instructions`、工具描述、
   - 光源 Modbus：`CH1..CH4` 对应保持寄存器 `0x0060..0x0063`。
   - 磁搅板底层 CJ 协议使用 `CH0..CH3`；MCP 转换：`MCP CH1 = 硬件 CH0`、`CH2=CH1`、`CH3=CH2`、`CH4=CH3`。
 - 对磁搅工具：`channel` 参数是**整数 1..4 或字符串 `all`**；对灯光工具：`channel` 是**字符串 `"CH1".."CH4"` 或 `"all"`**。这是两套协议各自的参数约定，不混用。
-- 光源从站号 = Block 号（1..6）；每个从站四路独立灯光。每路额定最大约 **5000 mW**，255 级，`0` 关、`255` 等于满功率设定。线性换算每级约19.6mW只是估算，不是光功率计校准。
+- 光源从站号 = Block 号（1..6）；每个从站四路独立灯光。每路 255 级，`0` 关、`255` 满驱动设定。目前提供给智能体的数据可能只有**电功率**（例如每路最大 5 W/5000 mW 级，具体以客户 BOM 为准），它不是光功率或辐照度；不得把电功率直接换算成光功率/光强。若客户提供 BOM/标定，则按该台实际配置说明。
 - 一台 LF24 对应一个串口；USB HUB 上多台就是多个串口。**所有工具都显式带 `device_id`，没有全局“当前串口”。**
 
 ## 二、自动扫描与设备 ID
@@ -29,7 +29,7 @@ LF24 MCP v0.4.3 的技术说明。MCP 初始化 `instructions`、工具描述、
 - `list_devices` 只看已保存绑定和未绑定 CH340 候选，不发串口帧。
 - `bind_device(port,name)` 可手动绑定用户指定端口，只做一次严格只读 REQ；`unbind_device(device_id)` 只删本机绑定，不发停止指令。
 - 每次读写前重新枚举并核对绑定指纹。USB 身份比较对称，缺少稳定字段不会当通配；COM 改名/同口换机要重新扫描或绑定。
-- 串口在同一调用内用线程锁+跨进程文件锁独占；每次工具调用打开，结束就关闭，空闲 MCP 不占用 COM。绑定文件 `devices.json` 独立跨进程锁、原子写入。并发调用可能得到 `port_busy`/`registry_busy`，不会交错写入。
+- 串口在同一调用内用线程锁+跨进程文件锁独占；每次工具调用打开，结束就关闭，空闲 MCP 不占用 COM。绑定文件 `devices.json` 独立跨进程锁、原子写入。并发调用可能得到 `port_busy`/`registry_busy`，不会交错写入。**这些锁只协调本 MCP 的进程；厂商上位机、串口调试助手、设备触摸中控或其他脚本并不参与该锁**。使用 MCP 的电脑上应关闭其他打开同一 COM 的程序；设备中控和 MCP 共享总线的仲裁问题必须由设备侧/统一网关解决，不能靠这把文件锁。
 
 ## 三、磁搅 CJ ASCII
 
@@ -48,6 +48,7 @@ LF24 MCP v0.4.3 的技术说明。MCP 初始化 `instructions`、工具描述、
 - RES 底层通道键 CH0..CH3，工具输出映射为 `channel: "CH1".."CH4"`。1500/1495说明目标确认和实际速度不同。
 - `SET` **无 ACK**。`set_stirrer`/`set_stirring` 写一帧 SET 后发 REQ 回读：`command_sent=true` 仅表示发出；全部请求通道目标匹配才 `status="target_verified"`、`target_verified=true`、`isError=false`。`actual_at_target_now`只是该次实际值等于目标的瞬时判断，不是稳定时间/容差保证。
 - 回包前允许有启动杂讯（如 `AT32F421 FreeModbus RTU ... System Ready!`）：在最多4096字节缓冲区寻找 `7E:RES:` 到 `:E8`，取真正帧。帧内仍严格：16字段、请求板号相同、CH0..CH3各恰好一次（可任意顺序）、TGT/RPM非负十进制。串板/缺/重/未知/截断都拒绝。
+- 工程师 README 记录：**设备复位后所有数值可能归零并伴随启动文字**。当前 MCP 每次调用后关闭串口、空闲时不监控，所以长实验期间若设备复位，输出可能悄悄回到 0；下一次读取会看到 0。应记录异常事件、通知用户并重新核对后再经确认下发，不能把旧命令当成仍然生效，也不能自动重发写命令。
 - 超时/目标不一致/发送部分未知分别 `sent_unverified`/`target_mismatch`/`outcome_unknown`，均 `ok=false`、`isError=true`，不会自动重发。`rpm=0` 是常用停机设定；没有另外验证的全局急停。
 
 ## 四、光源 Modbus RTU
@@ -67,7 +68,7 @@ LF24 MCP v0.4.3 的技术说明。MCP 初始化 `instructions`、工具描述、
 - `scan_ports` 返回每个端口的 `probe.stirrer/light/lf24/errors`、识别后的 `device_id`/`auto_bound`，以及 `auto_bound`/`removed_old_ids` 汇总。`probe.stirrer=true` 是自动绑定的必要条件；`light=true` 但 `stirrer=false` 只给 `light_only_candidate=true`。
 - `get_stirrer`/`get_lights` 的 `ok=true` 仅在全部请求块成功时出现；部分块失败为 `partial`、全部失败为 `failed`，均 `isError=true` 并保留已读结果和 `errors`。
 
-## 六、对外工具（v0.4.3，方案A）
+## 六、对外工具（v0.4.4，方案A）
 
 标准工具名向工程师习惯对齐，但**所有设备相关工具必须有 `device_id`**：
 
@@ -95,7 +96,7 @@ LF24 MCP v0.4.3 的技术说明。MCP 初始化 `instructions`、工具描述、
 
 ## 七、安全边界
 
-- 写入会改变真实物理动作和光源。用户明确确认目标后才可写；不得自动把估算 mW 当作光功率计测量。
+- 写入会改变真实物理动作和光源。用户明确确认目标后才可写；不得把电功率额定值/线性估算当成光功率或光功率计测量。外接冷水机与高功率档水冷不能由 MCP 控制或读取；操作者必须按客户 BOM/硬件要求在写入前确认冷却就绪，MCP 的成功回读不代表冷却或散热安全。
 - 没有任意帧/原始串口工具；没有自动写入重试；写/绑定/解绑 annotations `idempotentHint=false`。
 - 自动扫描仅发送只读 REQ/0x03，不发写；但用户应知道它会访问所有串口。仅返回 Modbus 数据的端口不会被当作已确认 LF24。
 - `rpm=0`/亮灯0只在指定通道/灯上执行正常写入并回读；`unbind_device`、卸载、关闭句柄不是停止指令，设备可能保持最后状态。实验室仍需实体急停/断电流程。

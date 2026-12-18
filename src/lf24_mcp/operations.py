@@ -67,7 +67,7 @@ class LF24Operations:
             ),
             "ranges": {
                 "rpm": "0 (off) or 200-3000 inclusive; values 1-199 and above 3000 are rejected",
-                "light_raw": "0-255; 0 off, 255 full setting; each light source rated up to 5000 mW. Linear mW mapping is approximate, not calibrated.",
+                "light_raw": "0-255; 0 off, 255 full drive setting. Supplied power data may be electrical power only (e.g. 5 W / 5000 mW class per source, exact value per customer BOM), not optical power or irradiance; do not convert electrical power to optical output. A spoken percentage/half brightness is an approximate electrical-drive/raw-setting fraction unless the customer BOM provides calibration; do not hard-code a physical equivalence.",
             },
             "timing": "At least 200 ms between consecutive serial commands; the server enforces this.",
             "ports": (
@@ -99,14 +99,17 @@ class LF24Operations:
             "planning_boundary": (
                 "The server does not read papers, validate DOI/PMID, plan experiments, or measure optical/reaction results. "
                 "The agent must separate directly controllable and read-back conditions, approximations, and unavailable/unverified conditions "
-                "(e.g. wavelength/spectrum, calibrated irradiance, timed profiles, temperature, reaction outcome), ask the user to choose, "
+                "(e.g. wavelength/spectrum, calibrated optical power/irradiance, timed profiles, temperature, external chiller status, reaction outcome), ask the user to choose, "
                 "and never call partial mechanical or raw-light execution full literature replication or an unmanned autonomous closed loop. "
-                "For a lights-off plan, verify intended lights are 0 before starting stirrers; set_channel/apply_all start stirrers first."
+                "Use only the customer-specific BOM/configuration for that exact instrument when supplied; otherwise mark unknown. "
+                "High-power setups may need an external chiller that MCP cannot control or verify; the operator must confirm cooling readiness. "
+                "Use one order everywhere: stirrers set and confirmed first, then lights set and confirmed; there is no special lights-off-first ordering rule."
             ),
             "workflow_reference": "AGENT_WORKFLOW.md",
             "safety": (
                 "Stirrer RPM and light brightness change physical motion/output immediately. Confirm targets with the user. "
                 "Never auto-retry a write with unknown outcome. A register readback is not a photometric measurement. "
+                "External cooling is outside MCP; never claim thermal safety from a register readback. "
                 "Unbind, close and uninstall do not stop the instrument."
             ),
         }
