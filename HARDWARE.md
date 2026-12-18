@@ -1,6 +1,6 @@
 # LF24 硬件模型、协议与工具约定
 
-LF24 MCP v0.4.4 的技术说明。MCP 初始化 `instructions`、工具描述、[AGENTS.md](AGENTS.md) 和本文使用同一套规则。协议依据设备工程师的 `serial_ctl.py`、`lf24_light.py` 与 [DominicQin/LF24-MCP](https://github.com/DominicQin/LF24-MCP) 最新版，以及设备负责人确认的量程与多设备绑定方案。
+LF24 MCP v0.5.0 的技术说明。MCP 初始化 `instructions`、工具描述、[AGENTS.md](AGENTS.md) 和本文使用同一套规则。协议依据设备工程师的 `serial_ctl.py`、`lf24_light.py` 与 [DominicQin/LF24-MCP](https://github.com/DominicQin/LF24-MCP) 最新版，以及设备负责人确认的量程与多设备绑定方案。
 
 把论文条件转成设备调用时，还必须遵守 [AGENT_WORKFLOW.md](AGENT_WORKFLOW.md)：区分可直接控制并回读的条件、只能近似的条件、以及接口未提供/未验证的条件；不能把机械条件或灯光寄存器设定称为论文完整复刻，也不能把人在回路执行称为无人自主闭环。
 
@@ -29,7 +29,7 @@ LF24 MCP v0.4.4 的技术说明。MCP 初始化 `instructions`、工具描述、
 - `list_devices` 只看已保存绑定和未绑定 CH340 候选，不发串口帧。
 - `bind_device(port,name)` 可手动绑定用户指定端口，只做一次严格只读 REQ；`unbind_device(device_id)` 只删本机绑定，不发停止指令。
 - 每次读写前重新枚举并核对绑定指纹。USB 身份比较对称，缺少稳定字段不会当通配；COM 改名/同口换机要重新扫描或绑定。
-- 串口在同一调用内用线程锁+跨进程文件锁独占；每次工具调用打开，结束就关闭，空闲 MCP 不占用 COM。绑定文件 `devices.json` 独立跨进程锁、原子写入。并发调用可能得到 `port_busy`/`registry_busy`，不会交错写入。**这些锁只协调本 MCP 的进程；厂商上位机、串口调试助手、设备触摸中控或其他脚本并不参与该锁**。使用 MCP 的电脑上应关闭其他打开同一 COM 的程序；设备中控和 MCP 共享总线的仲裁问题必须由设备侧/统一网关解决，不能靠这把文件锁。
+- 串口在同一调用内用线程锁+跨进程文件锁独占；每次工具调用打开，结束就关闭，空闲 MCP 不占用 COM。绑定文件 `devices.json` 独立跨进程锁、原子写入。并发调用可能得到 `port_busy`/`registry_busy`，不会交错写入。**这些锁只协调本 MCP 的进程**；厂商上位机、串口调试助手、触摸中控或其他脚本不参与该锁。本版不支持与其它软件并发访问同一设备；同一台电脑上使用 MCP 时应关闭其他打开同一 COM 的程序，不把文件锁当作跨软件仲裁器。
 
 ## 三、磁搅 CJ ASCII
 
@@ -48,7 +48,6 @@ LF24 MCP v0.4.4 的技术说明。MCP 初始化 `instructions`、工具描述、
 - RES 底层通道键 CH0..CH3，工具输出映射为 `channel: "CH1".."CH4"`。1500/1495说明目标确认和实际速度不同。
 - `SET` **无 ACK**。`set_stirrer`/`set_stirring` 写一帧 SET 后发 REQ 回读：`command_sent=true` 仅表示发出；全部请求通道目标匹配才 `status="target_verified"`、`target_verified=true`、`isError=false`。`actual_at_target_now`只是该次实际值等于目标的瞬时判断，不是稳定时间/容差保证。
 - 回包前允许有启动杂讯（如 `AT32F421 FreeModbus RTU ... System Ready!`）：在最多4096字节缓冲区寻找 `7E:RES:` 到 `:E8`，取真正帧。帧内仍严格：16字段、请求板号相同、CH0..CH3各恰好一次（可任意顺序）、TGT/RPM非负十进制。串板/缺/重/未知/截断都拒绝。
-- 工程师 README 记录：**设备复位后所有数值可能归零并伴随启动文字**。当前 MCP 每次调用后关闭串口、空闲时不监控，所以长实验期间若设备复位，输出可能悄悄回到 0；下一次读取会看到 0。应记录异常事件、通知用户并重新核对后再经确认下发，不能把旧命令当成仍然生效，也不能自动重发写命令。
 - 超时/目标不一致/发送部分未知分别 `sent_unverified`/`target_mismatch`/`outcome_unknown`，均 `ok=false`、`isError=true`，不会自动重发。`rpm=0` 是常用停机设定；没有另外验证的全局急停。
 
 ## 四、光源 Modbus RTU
@@ -62,13 +61,13 @@ LF24 MCP v0.4.4 的技术说明。MCP 初始化 `instructions`、工具描述、
 
 ## 五、串口节拍
 
-- **相邻两条串口指令至少间隔200 ms**。传输层记录每条命令结束的单调时间，下一条命令发送前自动等待；SET/REQ/Modbus读写全部适用。
+- **同一 MCP 进程内相邻两条串口指令至少间隔200 ms**。传输层记录每条命令结束的单调时间，下一条命令发送前自动等待；SET/REQ/Modbus读写全部适用。跨 MCP 进程由文件锁串行，但节拍计时不共享；跨软件访问不支持/不保证。
 - 默认超时 `LF24_ASCII_TIMEOUT=1.5s`、`LF24_MODBUS_TIMEOUT=0.8s`；`LF24_READBACK_DELAY=0.25s`为额外 SET→回读等待（实际至少也满足200ms）。`LF24_STATE_DIR`默认 `~/.lf24-mcp`。
 - 每个串口事务打开句柄、完成读写后关闭，空闲 MCP 不占有串口。单次读取或写入在一个句柄内完成全部收发；`set_channel`/`apply_all` 的磁搅阶段和灯光阶段各自开关一次，但仍在同一工具调用内按相同顺序和全局节拍执行。
 - `scan_ports` 返回每个端口的 `probe.stirrer/light/lf24/errors`、识别后的 `device_id`/`auto_bound`，以及 `auto_bound`/`removed_old_ids` 汇总。`probe.stirrer=true` 是自动绑定的必要条件；`light=true` 但 `stirrer=false` 只给 `light_only_candidate=true`。
 - `get_stirrer`/`get_lights` 的 `ok=true` 仅在全部请求块成功时出现；部分块失败为 `partial`、全部失败为 `failed`，均 `isError=true` 并保留已读结果和 `errors`。
 
-## 六、对外工具（v0.4.4，方案A）
+## 六、对外工具（v0.5.0，方案A）
 
 标准工具名向工程师习惯对齐，但**所有设备相关工具必须有 `device_id`**：
 
@@ -85,6 +84,8 @@ LF24 MCP v0.4.4 的技术说明。MCP 初始化 `instructions`、工具描述、
 | `set_lights(device_id,slave,channel=CH1..4/"all",value=0..255)` | 写单路或整板灯，0x06回显+0x03回读 |
 | `set_channel(device_id,block,channel=1..4,rpm,brightness)` | 先磁搅确认，成功才写同编号灯并回读；否则灯不碰 |
 | `apply_all(device_id,rpm,brightness)` | 先全磁搅确认，成功才全灯写入并回读；否则灯不碰 |
+| `read_journal(limit=20,before_event_id?,device_id?,include_results=true)` | 只读本地实验日志；最近事件按时间正序返回，支持向前翻页和按设备过滤 |
+| `append_journal_note(text,tags?,device_id?)` | 智能体写自由文本备注/计划/观察到日志；不访问硬件，不是设备验证结果 |
 
 旧版兼容别名：`read_stirring`→`get_stirrer`，`read_lights`→`get_lights`；`set_stirring`仍只接受旧式硬件 `ch="0".."3"/"all"`并映射到公共 CH1..CH4；`set_block_light`仍是整板灯别名。新代码应使用标准名。
 
@@ -101,3 +102,22 @@ LF24 MCP v0.4.4 的技术说明。MCP 初始化 `instructions`、工具描述、
 - 自动扫描仅发送只读 REQ/0x03，不发写；但用户应知道它会访问所有串口。仅返回 Modbus 数据的端口不会被当作已确认 LF24。
 - `rpm=0`/亮灯0只在指定通道/灯上执行正常写入并回读；`unbind_device`、卸载、关闭句柄不是停止指令，设备可能保持最后状态。实验室仍需实体急停/断电流程。
 - 本机没有真实 CH340/LF24，离线测试与真实 CLI 注册不能替代实际硬件验收；真机输出或时序如有不同，保存原始交互并与工程师对照更新。
+
+## 八、本地实验日志（Journal）
+
+### 自动记录
+
+- 独立的本地日志模块 `journal.py`，目录默认 `<LF24_STATE_DIR>/journal`（默认 `~/.lf24-mcp/journal`），按 UTC 日期写 `YYYYMMDD.jsonl`，每行一个自包含 JSON 事件，追加写+`fsync`。写入用独立 FileLock 串行；读取也用同一锁取一致视图。
+- 除 `get_device_guide` 和日志工具自身外，所有通过 schema 校验的 MCP 工具调用都会记录。工具调用发生错误（如 `device_not_bound`）也会记录 `is_error=true` 与结果。无效 schema 请求不进入设备，也不记入实验日志。
+- 写入类工具（`set_stirrer/set_stirring/set_lights/set_block_light/set_channel/apply_all`）先追加 `kind="tool_intent"` 再发硬件命令；命令返回后追加 `kind="tool_result"`，两者共用 `call_id`。若 intent 无法写入，服务器直接拒绝该写操作并返回 `journal_unavailable`（不会产生无记录的实际写入）。若结果事件写入失败，硬件结果仍按原样返回并在 payload 加 `journal_warning`，不篡改已确认的硬件状态。
+- 读/查询类调用没有 `tool_intent`，只记 `tool_result`。`read_journal` 不记录自身，避免读取噪声自增长。
+- 工具结果记录 `started_at_utc`、`finished_at_utc`、`duration_ms`、`session_elapsed_ms`、`session_id`、`call_id`、工具名、参数、`ok`/`is_error`/`status` 与完整 `result`。硬件操作结果还带更细的时间字段：磁搅 `sent_at_utc`、位置 `observed_at_utc`；灯光每个寄存器有 `attempted_at_utc`、`sent_at_utc`、`echo_at_utc`；回读块有 `observed_at_utc`。这些时间来自 MCP 主机墙钟，发送时间是在调用串口写函数前后采样的，不是硬件时间戳。
+- 时间设计：`ts_utc` 是 UTC RFC3339（纳秒位小数），`ts_unix_ns` 是同一时刻的整数纳秒；`event_id` 以 UTC 纳秒时间开头并带随机后缀，用于引用；`session_elapsed_ms`、`duration_ms` 用 `time.monotonic_ns()` 计算，不受 NTP/手动改表影响（仅同一主机同一次运行可比）；排序以 JSONL 追加顺序为准，不依赖墙钟是否回拨。`session_id` 在 MCP 进程启动时生成，重启后更换。
+- 已确认时间戳字段是 MCP 观测/发送时间，并非经外部认证的计量时间；跨机器/跨系统时间对齐需自行有可靠时钟同步。
+
+### 读取与自由记录
+
+- `read_journal(limit=20, before_event_id?, device_id?, include_results=true)`：返回最近匹配事件（按时间正序）、`has_more` 与 `next_before_event_id` 供继续向前翻页；`include_results=false` 可只读轻量元数据；错误游标返回 `journal_error`，不静默给空页。返回 `journal_dir`、`total_matching`、`malformed_lines`、`time_basis`。
+- `append_journal_note(text, tags?, device_id?)`：智能体写自由文本备注/计划/观察，记 `kind="note"`，标记 `source="agent"`、`session_id`、时间。它**不访问串口/硬件**，不会改变设备状态，也不是设备验证结果；科研记录采用什么本子结构由智能体/科研人员决定，MCP 不强制格式。
+- 日志是真实 MCP 交互的只追加原始记录：包含工具参数、返回结构、失败/部分状态和实际回读时间，而不是模型事后回忆。它**不是认证 ELN/GLP 系统**，没有签名、审批、版本签章；看不到 MCP 之外（例如触摸中控/其他软件）对设备的状态改变；note 是智能体自述，普通工具结果也只是 MCP 当时的观测。科研人员若需要合规记录，应导出/使用自己的 ELN 流程。
+- 目前没有自动清理/轮转保留策略；日志文件按日期累积。需要长期留存的由使用者备份 `journal` 目录；涉及客户数据/实验隐私时按公司制度管理。

@@ -1,6 +1,6 @@
 # LF24 MCP 安装指南
 
-适用版本：**v0.4.4**。MCP 服务名 `lf24`，程序 `lf24-mcp`。安装、自检和列举端口不会写仪器。把论文或实验目标转成工具调用前，先读 [AGENT_WORKFLOW.md](AGENT_WORKFLOW.md)：哪些能复刻、哪些只能近似、哪些接口没提供，以及必须人工确认和不能怎样宣称。用户用“第几排第几个眼/整个 Block”等口语时，按 [PHYSICAL_LAYOUT.md](PHYSICAL_LAYOUT.md) 的实体布局解析；第一排第五个眼是 Block3/CH1，不是 Block2/CH1。
+适用版本：**v0.5.0**。MCP 服务名 `lf24`，程序 `lf24-mcp`。安装、自检和列举端口不会写仪器。把论文或实验目标转成工具调用前，先读 [AGENT_WORKFLOW.md](AGENT_WORKFLOW.md)：哪些能复刻、哪些只能近似、哪些接口没提供，以及必须人工确认和不能怎样宣称。用户用“第几排第几个眼/整个 Block”等口语时，按 [PHYSICAL_LAYOUT.md](PHYSICAL_LAYOUT.md) 的实体布局解析；第一排第五个眼是 Block3/CH1，不是 Block2/CH1。
 
 ## 准备
 
@@ -13,7 +13,7 @@
 终端运行：
 
 ```sh
-codex mcp add lf24 -- uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.4 lf24-mcp
+codex mcp add lf24 -- uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.5.0 lf24-mcp
 ```
 
 新开 Codex 会话，对智能体说：
@@ -27,7 +27,7 @@ codex mcp add lf24 -- uvx --from git+https://github.com/drkpython/lf24-mcp.git@v
 终端运行（保留 `"--"` 两侧双引号，PowerShell、CMD 和 bash 都使用这个写法）：
 
 ```sh
-claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.4 lf24-mcp
+claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.5.0 lf24-mcp
 ```
 
 新开会话，同样先用 `scan_ports` 扫描识别。`claude mcp get lf24` 可核对；未受信任目录可能显示尚未检查，以新会话的实际工具调用为准。
@@ -36,17 +36,17 @@ claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://g
 
 ### 对 Harness 说
 
-> 请把 LF24 MCP 安装到当前 DeepSeek Harness：读取 https://github.com/drkpython/lf24-mcp/blob/v0.4.4/INSTALL.md 的 DeepSeek Harness 步骤，保留已有插件和 MCP 配置，先做离线自检，再确认 lf24 工具可用。不要自动给任何串口发写指令。
+> 请把 LF24 MCP 安装到当前 DeepSeek Harness：读取 https://github.com/drkpython/lf24-mcp/blob/v0.5.0/INSTALL.md 的 DeepSeek Harness 步骤，保留已有插件和 MCP 配置，先做离线自检，再确认 lf24 工具可用。不要自动给任何串口发写指令。
 
 ### 智能体安装步骤
 
 仓库为 DeepSeek Harness 准备了只做配置的 [dsh-bundle](dsh-bundle/README.md)：插入一个名为 `lf24` 的本地 stdio MCP 服务，以 `uvx` 启动固定版本 `lf24-mcp`。它没有后台程序、没有构建脚本、不自动设置串口。
 
-1. 选择用户可长期保留的目录，把仓库 `v0.4.4` 标签克隆或解压到那里；不要覆盖已有项目。
+1. 选择用户可长期保留的目录，把仓库 `v0.5.0` 标签克隆或解压到那里；不要覆盖已有项目。
 2. 确认 `uvx` 可用，先运行离线协议自检：
 
    ```sh
-   uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.4 lf24-mcp --self-test
+   uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.5.0 lf24-mcp --self-test
    ```
 
    它只验证离线组帧、CRC、回包解析，**不打开真实串口，不是硬件验收**。安装完成后由用户触发 `scan_ports` 只读扫描。
@@ -63,7 +63,7 @@ claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://g
 | 名称 | `lf24` |
 | 传输 | `stdio` |
 | 命令 | `uvx` |
-| 参数（依次） | `--from`、`git+https://github.com/drkpython/lf24-mcp.git@v0.4.4`、`lf24-mcp` |
+| 参数（依次） | `--from`、`git+https://github.com/drkpython/lf24-mcp.git@v0.5.0`、`lf24-mcp` |
 
 旧式直接声明 `@deepseek-ai/dsh-mcp-client` 的等价片段：
 
@@ -76,7 +76,7 @@ claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://g
     command: uvx
     args:
       - --from
-      - git+https://github.com/drkpython/lf24-mcp.git@v0.4.4
+      - git+https://github.com/drkpython/lf24-mcp.git@v0.5.0
       - lf24-mcp
     failOnStartupError: true
 ```
@@ -86,10 +86,10 @@ claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://g
 先运行离线自检：
 
 ```sh
-uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.4 lf24-mcp --self-test
+uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.5.0 lf24-mcp --self-test
 ```
 
-按客户端文档添加本地 stdio 服务：名称 `lf24`，命令 `uvx`，参数依次为 `--from`、`git+https://github.com/drkpython/lf24-mcp.git@v0.4.4`、`lf24-mcp`。以下 `mcpServers` JSON 只是一种常见格式，不适用于所有客户端，也不要整段覆盖已有服务器：
+按客户端文档添加本地 stdio 服务：名称 `lf24`，命令 `uvx`，参数依次为 `--from`、`git+https://github.com/drkpython/lf24-mcp.git@v0.5.0`、`lf24-mcp`。以下 `mcpServers` JSON 只是一种常见格式，不适用于所有客户端，也不要整段覆盖已有服务器：
 
 ```json
 {
@@ -98,7 +98,7 @@ uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.4 lf24-mcp --self-
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/drkpython/lf24-mcp.git@v0.4.4",
+        "git+https://github.com/drkpython/lf24-mcp.git@v0.5.0",
         "lf24-mcp"
       ]
     }
@@ -108,7 +108,7 @@ uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.4 lf24-mcp --self-
 
 ## 没有 uvx：下载 ZIP 本地安装
 
-1. 从 [v0.4.4 Release](https://github.com/drkpython/lf24-mcp/releases/tag/v0.4.4) 下载 `lf24-mcp-v0.4.4.zip`，完整解压到固定的新目录。需要 Python 3.10+（含 venv、pip）或 uv。
+1. 从 [v0.5.0 Release](https://github.com/drkpython/lf24-mcp/releases/tag/v0.5.0) 下载 `lf24-mcp-v0.5.0.zip`，完整解压到固定的新目录。需要 Python 3.10+（含 venv、pip）或 uv。
 2. Windows 双击 `connect.cmd`，macOS/Linux 在目录中运行 `sh connect.sh`。菜单 1 注册 Codex，2 注册 Claude Code，4 显示 DeepSeek Harness 配置，6 只做安装与离线协议自检。
 3. 也可在安装目录运行 `python connect.py codex|claude|deepseek|generic|test`。安装器先构建 `.venv` 并运行离线自检；不会打开串口或写仪器。
 4. DeepSeek Harness 的配置包安装或手动设置见上一节。
@@ -124,10 +124,19 @@ uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.4 lf24-mcp --self-
    |---|---:|---|
    | `LF24_ASCII_TIMEOUT` / `LF24_MODBUS_TIMEOUT` | 1.5 / 0.8 | 秒 |
    | `LF24_READBACK_DELAY` | 0.25 | 秒 |
-   | `LF24_STATE_DIR` | `~/.lf24-mcp` | 绑定、串口锁目录 |
+   | `LF24_STATE_DIR` | `~/.lf24-mcp` | 绑定、串口锁、实验日志（`journal/`）目录 |
 
    终端方式需要调整时，通过客户端支持的 `env` 配置传入环境变量；各客户端语法不同，以官方文档为准。
 5. 用户明确同意后才开始写入。磁搅用 `set_stirrer(device_id, block, channel=1..4或all, rpm)`，检查 `status="target_verified"`。灯光用 `get_lights(device_id, slave=1..6或all)` 读；`set_lights(device_id, slave, channel="CH1".."CH4"或"all", value)` 写，成功必须 `status="register_values_verified"` 且 `optical_output_verified=false`。`set_channel(device_id, block, channel=1..4, rpm, brightness)` 先磁搅回读确认，成功后才写同编号灯；`apply_all(device_id, rpm, brightness)` 先全磁搅确认再全灯。后一步失败不回滚前一步，整体 `isError=true`。任何 `isError=true` 都不能算成功。
+
+## 实验日志
+
+MCP 会自动把实际工具调用写入本地追加式 JSONL 日志：默认 `<LF24_STATE_DIR>/journal/YYYYMMDD.jsonl`（默认 `~/.lf24-mcp/journal/`）。写入工具会先记 `tool_intent`，结果写 `tool_result`；读/查询工具写结果；失败调用也有记录；智能体还可通过 `append_journal_note` 写自由文本备注。时间字段以 UTC RFC3339 记录，并用单调时钟记录耗时和会话经过时间；详细字段见 [HARDWARE.md](HARDWARE.md)。
+
+- 让智能体在开始/恢复会话时调用 `read_journal(limit=20)` 找回真实历史，再用自己的方式记笔记或汇总。
+- `append_journal_note(text, tags?, device_id?)` 只写日志，不访问串口、不改设备。
+- 这是 MCP 交互的原始记录，不是认证 ELN/GLP 系统；看不到中控或其他程序造成的变化，备注是智能体自述。给科研人员的正式记录请由智能体/研究人员整理并保存到自己的科研记录系统。
+- **卸载前先备份日志**：日志在 `~/.lf24-mcp/journal`；删除状态目录会删掉实验记录，特别是实际反应数据。日志不会自动上传云端。
 
 ## 多台与并发
 
@@ -138,6 +147,6 @@ uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.4.4 lf24-mcp --self-
 - `codex mcp remove lf24`
 - `claude mcp remove lf24 --scope user`
 - DeepSeek Harness 在插件页或 MCP 设置移除 `lf24`；不要手改 profile 文件。
-- 退出占用串口的客户端后可删除安装目录和 `~/.lf24-mcp`。**卸载只关闭本机程序，不会停止正在转动的磁搅或关灯**；仪器会保持最后设置状态，请按实验室流程处理。
+- 退出占用串口的客户端后可删除安装目录。若要删除 `~/.lf24-mcp`，**先关闭客户端并备份其中的 `journal` 日志**；它包含实际实验记录。**卸载只关闭本机程序，不会停止正在转动的磁搅或关灯**；仪器会保持最后设置状态，请按实验室流程处理。
 
 协议和边界见 [HARDWARE.md](HARDWARE.md)。`rpm=0` 只对指定磁搅通道执行停机设定；没有另外验证的全局急停/复位命令，关闭客户端或卸载不会停止仪器。

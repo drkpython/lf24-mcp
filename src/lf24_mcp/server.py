@@ -2,23 +2,32 @@
 from __future__ import annotations
 
 import json
+import secrets
+import time
 
 from jsonschema import Draft202012Validator
 from mcp import types
 from mcp.server import Server
 
 from .errors import LF24Error
+from .journal import Journal, new_event_id, new_session_id, utc_iso, utc_now_ns
 from .operations import LF24Operations
 from .settings import Settings
 
 _ops: LF24Operations | None = None
 _settings: Settings | None = None
+_journal: Journal | None = None
+_session_id: str | None = None
+_session_started_mono_ns: int = time.monotonic_ns()
+
+WRITE_TOOLS = {"set_stirrer", "set_stirring", "set_lights", "set_block_light", "set_channel", "apply_all"}
+EXCLUDED_AUTO_LOG = {"get_device_guide", "read_journal", "append_journal_note"}
 
 INSTRUCTIONS = """LF24 is a REAL parallel photochemical reactor controlled over one USB-CH340 serial port at 115200 8N1. Tool calls can change physical motion and light output.
 
 MODEL: 6 Blocks ("1".."6"). Each Block has one magnetic-stirrer board and one light control board. Both have four channels, publicly named CH1..CH4. For magnetic CJ frames the hardware uses CH0..CH3, so the server maps public CH1..CH4 to hardware CH0..CH3 (MCP CH1 = hardware CH0, ..., MCP CH4 = hardware CH3). Stirrer tools take numeric channel 1..4 or "all"; light tools take "CH1".."CH4" or "all". Blocks 1..6 correspond to Modbus light slaves 1..6. Stirrer and light boards share the same serial port. "all"/"all" means the one bound LF24, never every serial device.
 
-DISCOVERY / DEVICE_ID: scan_ports(probe=true) scans ALL serial ports with read-only probes (strict stirrer REQ and Modbus 0x03 read), identifies LF24 by a valid strict stirrer reply, and auto-binds it using the port name: COM3 -> device_id "LF24-COM3"; /dev/ttyUSB0 -> "LF24-ttyUSB0". A generic Modbus answer alone is not enough to auto-bind. There is NO global select_port: every hardware operation requires the explicit device_id from scan_ports/list_devices. Bindings can be removed with unbind_device. The serial port is opened per operation/tool call and closed afterward. Every command is paced at least 200 ms after the previous command ended. Registers are read back after writes; never auto-retry an unknown-outcome write.
+DISCOVERY / DEVICE_ID: scan_ports(probe=true) scans ALL serial ports with read-only probes (strict stirrer REQ and Modbus 0x03 read), identifies LF24 by a valid strict stirrer reply, and auto-binds it using the port name: COM3 -> device_id "LF24-COM3"; /dev/ttyUSB0 -> "LF24-ttyUSB0". A generic Modbus answer alone is not enough to auto-bind. There is NO global select_port: every hardware operation requires the explicit device_id from scan_ports/list_devices. Bindings can be removed with unbind_device. The serial port is opened per operation/tool call and closed afterward. Within one MCP process every command is paced at least 200 ms after the previous command ended; this is not a cross-software arbiter. Registers are read back after writes; never auto-retry an unknown-outcome write.
 
 MAGNETIC STIRRING: ASCII frames on the wire end with CRLF, e.g. 7E:SET:CJ:1:0:1500:E8\\r\\n for Block 1 hardware CH0 (public CH1). RPM is 0 (stop) or 200..3000 inclusive; 1..199 and >3000 are rejected. SET has no ACK. Public block=all, channel=all sends hardware 7E:SET:CJ:all:all:{rpm}:E8. set_stirrer reads REQ for every affected board after SET; target_verified=true only if every requested public channel reports target equal to the requested RPM. Hardware replies use CH0..CH3; the service converts them to public CH1..CH4. Boot text before a genuine 7E:RES:...:E8 frame is tolerated, but wrong board, missing/duplicate/unknown channels or bad fields are rejected. actual_at_target_now is only an instantaneous actual==requested comparison, not mechanical settling.
 
@@ -28,19 +37,24 @@ COMBINED WRITES (sequential, never atomic): set_channel(device_id, block, channe
 
 PLANNING AND CLAIM BOUNDARY: This server exposes controls; it does NOT retrieve or read papers, validate DOI/PMID, design experiments, or measure optical/reaction results. Those are external agent responsibilities. Before writes, separate conditions into directly controllable+read-back (RPM target, raw light register), approximate (raw brightness as an electrical-drive stand-in), and unavailable/unverified (wavelength/spectrum, calibrated optical power/irradiance, timed profiles, temperature/pH, external chiller status, reaction outcome). Use the customer-specific BOM/configuration for that exact instrument when supplied; otherwise mark unknown. High-power setups may need an external chiller that MCP cannot control or verify; the operator must confirm cooling readiness. Obtain explicit user choice before writing. A mechanical-only run or raw-light setting is NOT full literature replication; agent-assisted human-confirmed execution is NOT an unmanned autonomous closed loop. Use one ordering everywhere: stirrers set and confirmed first, then lights set and confirmed; there is no special lights-off-first rule. See repository AGENT_WORKFLOW.md for the full workflow.
 
-SAFETY: Start with scan_ports (or list_devices if already bound). Never guess a port from a device name; auto-binding is by user-authorized read-only identification. Users may switch a bound device or USB identity; run scan_ports again to re-identify. rpm=0 is the normal stop setting for targeted stirrers; brightness 0 turns selected lights off. There is no separate verified global emergency-stop or reset command. External cooling is outside MCP; never claim thermal safety from a register readback. A device reset may zero all outputs with boot text; this server has no background monitor. If readings suddenly return to zero after a reset, do not assume the old commands remain active: notify the user, re-read and only reapply after confirmation. Unbind/uninstall/close does NOT stop the instrument. Report errors faithfully and stop dependent steps after isError=true."""
+SAFETY: Start with scan_ports (or list_devices if already bound). Never guess a port from a device name; auto-binding is by user-authorized read-only identification. Users may switch a bound device or USB identity; run scan_ports again to re-identify. rpm=0 is the normal stop setting for targeted stirrers; brightness 0 turns selected lights off. There is no separate verified global emergency-stop or reset command. External cooling is outside MCP; never claim thermal safety from a register readback. Unbind/uninstall/close does NOT stop the instrument. Report errors faithfully and stop dependent steps after isError=true.
+
+JOURNAL: For actual lab records, this server automatically appends durable local JSONL events for MCP tool calls (UTC timestamp, session elapsed time, tool arguments, result/isError, duration, plus per-action timestamps where returned). Use read_journal to retrieve recent events or page backwards; append_journal_note writes a free-text note/tags from the agent that does NOT touch hardware. Agents decide their own notebook format; this is the raw instrument interaction record, not a certified ELN. It cannot see changes made outside this MCP process. Time basis: UTC RFC3339 ts_utc; use monotonic session_elapsed_ms/duration_ms for durations. Never treat notes as verified hardware facts."""
 
 
 def configure(operations: LF24Operations, settings: Settings):
-    global _ops, _settings
+    global _ops, _settings, _journal, _session_id, _session_started_mono_ns
     _ops = operations
     _settings = settings
+    _journal = Journal(settings.state_dir)
+    _session_id = new_session_id()
+    _session_started_mono_ns = time.monotonic_ns()
 
 
-def _tool(name, description, properties, required=None, readonly=False, destructive=False, idempotent=False):
+def _tool(name, description, properties, required=None, readonly=False, destructive=False, idempotent=False, hardware=True):
     return types.Tool(
         name=name,
-        description="[REAL HARDWARE] " + description,
+        description=("[REAL HARDWARE] " if hardware else "[LOCAL JOURNAL] ") + description,
         inputSchema={
             "type": "object",
             "properties": properties,
@@ -66,7 +80,7 @@ def _tools():
     light_value = {"type": "integer", "minimum": 0, "maximum": settings.max_light_raw, "description": "Raw light drive register 0 (off) .. 255 (maximum setting). Supplied power may be electrical only, not optical power/irradiance; exact customer BOM data takes precedence, otherwise do not equate values."}
     rpm = {"type": "integer", "minimum": 0, "maximum": settings.max_rpm, "description": f"Target RPM: 0 stops, or {settings.min_running_rpm}..{settings.max_rpm} inclusive. Values 1..{settings.min_running_rpm - 1} are rejected."}
     return [
-        _tool("get_device_guide", "Return LF24 hardware topology, channel conventions, ranges, timing, tools, workflows and safety. Text-only; no serial I/O.", {}, readonly=True, idempotent=True),
+        _tool("get_device_guide", "Return LF24 hardware topology, channel conventions, ranges, timing, tools, workflows, journal guidance and safety. Text-only; no serial I/O.", {}, readonly=True, idempotent=True),
         _tool(
             "scan_ports",
             "List serial ports. probe=true (default) sends only read-only stirrer REQ and light Modbus 0x03 probes to every serial port, strictly identifies LF24, and auto-binds found devices by port name (COM3 -> LF24-COM3). probe=false only lists ports. No magnetic/light target is written.",
@@ -83,6 +97,27 @@ def _tools():
         _tool("set_lights", "Set light raw value 0..255 for selected slave(s): CH1..CH4 single channel, or channel='all' to write all four registers of each selected board to the same value. Each 0x06 write must echo exactly, then all affected registers are read back with 0x03; only register_values_verified is success. Changes physical light.", {"device_id": device_id, "slave": slave_choice, "channel": light_channel, "value": light_value}, ["device_id", "slave", "channel", "value"], destructive=True),
         _tool("set_channel", "Set one Block and public channel (1..4): first set/confirm stirrer RPM (0 or 200..3000), then only if confirmed set/confirm same-numbered light brightness. If stirrer fails lights are not written; if light fails afterwards the stirrer change remains and isError=true. Changes physical motion and light.", {"device_id": device_id, "block": {"type": "integer", "minimum": 1, "maximum": 6}, "channel": {"type": "integer", "minimum": 1, "maximum": 4}, "rpm": rpm, "brightness": light_value}, ["device_id", "block", "channel", "rpm", "brightness"], destructive=True),
         _tool("apply_all", "Set every stirrer to rpm (0 or 200..3000), confirm target, then set every light to brightness 0..255 and confirm readback. If stirrer phase fails lights are not touched; later light failure leaves stirrers applied and returns isError=true. Changes whole machine.", {"device_id": device_id, "rpm": rpm, "brightness": light_value}, ["device_id", "rpm", "brightness"], destructive=True),
+        _tool(
+            "read_journal",
+            "Read the local append-only experiment journal: actual MCP tool calls with UTC timestamps, session elapsed time, arguments, result/isError and per-action timestamps, plus free-text agent notes. Newest events are returned in chronological order; use next_before_event_id to page backwards. Read-only: does not access serial ports. Useful for resuming after a context reset or building your own lab notebook.",
+            {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20, "description": "Maximum number of events to return (newest matching events, chronological order)."},
+                "before_event_id": {"type": "string", "minLength": 1, "description": "Optional cursor from next_before_event_id to fetch an older page."},
+                "device_id": {"type": "string", "minLength": 1, "maxLength": 32, "description": "Optional device filter; events without a device (e.g. some notes) are omitted."},
+                "include_results": {"type": "boolean", "default": True, "description": "Include the full recorded tool result payload. Set false for a lighter read."},
+            },
+            readonly=True, idempotent=True, hardware=False,
+        ),
+        _tool(
+            "append_journal_note",
+            "Append a free-text note to the local experiment journal for the agent's own lab record. This only writes the journal; it never touches hardware or serial and cannot change device state. Notes are self-declared, not verified device facts. Use read_journal to read them later.",
+            {
+                "text": {"type": "string", "minLength": 1, "maxLength": 8000, "description": "Free-form note in any language (observation, plan, conclusion, reminder)."},
+                "tags": {"type": "array", "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 32}, "description": "Optional short tags for later filtering by the agent."},
+                "device_id": {"type": "string", "minLength": 1, "maxLength": 32, "description": "Optional related device_id."},
+            },
+            ["text"], hardware=False,
+        ),
         # Compatibility aliases from v0.3.x. Canonical names above are preferred.
         _tool("read_stirring", "Compatibility alias for get_stirrer.", {"device_id": device_id, "block": {"type": "string", "enum": ["1", "2", "3", "4", "5", "6", "all"]}}, ["device_id", "block"], readonly=True, idempotent=True),
         _tool("read_lights", "Compatibility alias for get_lights.", {"device_id": device_id, "block": {"type": "string", "enum": ["1", "2", "3", "4", "5", "6", "all"]}}, ["device_id", "block"], readonly=True, idempotent=True),
@@ -91,7 +126,7 @@ def _tools():
     ]
 
 
-APP = Server("lf24-mcp", version="0.4.4", instructions=INSTRUCTIONS)
+APP = Server("lf24-mcp", version="0.5.0", instructions=INSTRUCTIONS)
 
 
 @APP.list_tools()
@@ -111,10 +146,53 @@ def _choice(value):
     return "all" if value == "all" else str(value)
 
 
+def _session_elapsed_ms():
+    return max(0, (time.monotonic_ns() - _session_started_mono_ns) // 1_000_000)
+
+
+def _error_payload(exc):
+    return {"ok": False, "simulation": False, "hardware_access": True, **exc.as_dict()}
+
+
+def _dispatch(name, arguments):
+    """Run one validated tool and always return (payload, is_error)."""
+    if name == "get_device_guide":
+        return _ops.get_device_guide(), False
+    if name == "scan_ports":
+        return _ops.scan_ports(arguments.get("probe", True)), False
+    if name == "list_devices":
+        return _ops.list_devices(), False
+    if name == "bind_device":
+        return _ops.bind_device(arguments["port"], arguments.get("name")), False
+    if name == "unbind_device":
+        return _ops.unbind_device(arguments["device_id"]), False
+    if name == "get_status":
+        return _ops.get_status(arguments["device_id"])
+    if name in ("get_stirrer", "read_stirring"):
+        return _ops.get_stirrer(arguments["device_id"], _choice(arguments.get("block", "all")))
+    if name == "set_stirrer":
+        return _ops.set_stirrer(arguments["device_id"], _choice(arguments["block"]), arguments["channel"], arguments["rpm"])
+    if name == "set_stirring":
+        return _ops.set_stirring(arguments["device_id"], arguments["block"], arguments["ch"], arguments["rpm"])
+    if name in ("get_lights", "read_lights"):
+        return _ops.get_lights(arguments["device_id"], _choice(arguments.get("slave", arguments.get("block", "all"))))
+    if name == "set_lights":
+        return _ops.set_lights(arguments["device_id"], _choice(arguments["slave"]), arguments["channel"], arguments["value"])
+    if name == "set_channel":
+        return _ops.set_channel(arguments["device_id"], arguments["block"], arguments["channel"], arguments["rpm"], arguments["brightness"])
+    if name == "apply_all":
+        return _ops.apply_all(arguments["device_id"], arguments["rpm"], arguments["brightness"])
+    if name == "set_block_light":
+        return _ops.set_block_light(arguments["device_id"], arguments["block"], arguments["value"])
+    raise LF24Error(f"未知工具：{name}")
+
+
 @APP.call_tool(validate_input=False)
 async def call_tool(name, arguments):
     if _ops is None:
         raise RuntimeError("LF24 MCP operations were not configured")
+    if _journal is None or _session_id is None:
+        raise RuntimeError("LF24 MCP journal was not configured")
     arguments = arguments or {}
     tools = {tool.name: tool for tool in _tools()}
     if name not in tools:
@@ -130,53 +208,108 @@ async def call_tool(name, arguments):
             "status": "invalid_request", "error_code": "invalid_request",
             "error": first.message, "path": list(first.absolute_path), "tool": name,
         }, True)
+
+    if name == "read_journal":
+        try:
+            payload = _journal.read(
+                limit=arguments.get("limit", 20),
+                before_event_id=arguments.get("before_event_id"),
+                device_id=arguments.get("device_id"),
+                include_results=arguments.get("include_results", True),
+            )
+            return _result(payload)
+        except LF24Error as exc:
+            return _result(_error_payload(exc), True)
+    if name == "append_journal_note":
+        try:
+            event = _journal.append_note(
+                session_id=_session_id,
+                session_elapsed_ms=_session_elapsed_ms(),
+                text=arguments["text"],
+                tags=arguments.get("tags"),
+                device_id=arguments.get("device_id"),
+            )
+            return _result({
+                "ok": True,
+                "status": "note_recorded",
+                "event": event,
+                "journal_dir": str(_journal.directory),
+                "note": "自由文本备注已写入日志；它没有访问硬件，也不代表设备状态已被验证。",
+            })
+        except LF24Error as exc:
+            return _result(_error_payload(exc), True)
+
+    started_ns = utc_now_ns()
+    started_mono_ns = time.monotonic_ns()
+    call_id = "call-" + secrets.token_hex(6)
+    device_id = arguments.get("device_id")
+
+    if name in WRITE_TOOLS:
+        try:
+            _journal.append({
+                "event_id": new_event_id(started_ns),
+                "ts_utc": utc_iso(started_ns),
+                "ts_unix_ns": started_ns,
+                "session_id": _session_id,
+                "session_elapsed_ms": _session_elapsed_ms(),
+                "kind": "tool_intent",
+                "call_id": call_id,
+                "tool": name,
+                "device_id": device_id,
+                "arguments": arguments,
+            })
+        except LF24Error as exc:
+            return _result({
+                "ok": False, "simulation": False, "hardware_access": True,
+                "status": "journal_unavailable", "error_code": "journal_unavailable",
+                "error": f"实验日志不可写，未执行该写操作：{exc}",
+            }, True)
+
     try:
-        if name == "get_device_guide":
-            return _result(_ops.get_device_guide())
-        if name == "scan_ports":
-            return _result(_ops.scan_ports(arguments.get("probe", True)))
-        if name == "list_devices":
-            return _result(_ops.list_devices())
-        if name == "bind_device":
-            return _result(_ops.bind_device(arguments["port"], arguments.get("name")))
-        if name == "unbind_device":
-            return _result(_ops.unbind_device(arguments["device_id"]))
-        if name == "get_status":
-            payload, error = _ops.get_status(arguments["device_id"])
-            return _result(payload, error)
-        if name in ("get_stirrer", "read_stirring"):
-            payload, error = _ops.get_stirrer(arguments["device_id"], _choice(arguments.get("block", "all")))
-            return _result(payload, error)
-        if name == "set_stirrer":
-            payload, error = _ops.set_stirrer(arguments["device_id"], _choice(arguments["block"]), arguments["channel"], arguments["rpm"])
-            return _result(payload, error)
-        if name == "set_stirring":
-            payload, error = _ops.set_stirring(arguments["device_id"], arguments["block"], arguments["ch"], arguments["rpm"])
-            return _result(payload, error)
-        if name in ("get_lights", "read_lights"):
-            payload, error = _ops.get_lights(arguments["device_id"], _choice(arguments.get("slave", arguments.get("block", "all"))))
-            return _result(payload, error)
-        if name == "set_lights":
-            payload, error = _ops.set_lights(arguments["device_id"], _choice(arguments["slave"]), arguments["channel"], arguments["value"])
-            return _result(payload, error)
-        if name == "set_channel":
-            payload, error = _ops.set_channel(arguments["device_id"], arguments["block"], arguments["channel"], arguments["rpm"], arguments["brightness"])
-            return _result(payload, error)
-        if name == "apply_all":
-            payload, error = _ops.apply_all(arguments["device_id"], arguments["rpm"], arguments["brightness"])
-            return _result(payload, error)
-        if name == "set_block_light":
-            payload, error = _ops.set_block_light(arguments["device_id"], arguments["block"], arguments["value"])
-            return _result(payload, error)
-        raise LF24Error(f"未知工具：{name}")
+        payload, error = _dispatch(name, arguments)
     except LF24Error as exc:
-        return _result({"ok": False, "simulation": False, "hardware_access": True, **exc.as_dict()}, True)
+        payload, error = _error_payload(exc), True
     except Exception as exc:
-        return _result({
+        payload, error = {
             "ok": False,
             "simulation": False,
             "hardware_access": True,
             "status": "error",
             "error_code": "internal_error",
             "error": str(exc),
-        }, True)
+        }, True
+
+    finished_ns = utc_now_ns()
+    duration_ms = max(0, (time.monotonic_ns() - started_mono_ns) // 1_000_000)
+    if name not in EXCLUDED_AUTO_LOG:
+        try:
+            _journal.append({
+                "event_id": new_event_id(finished_ns),
+                "ts_utc": utc_iso(finished_ns),
+                "ts_unix_ns": finished_ns,
+                "session_id": _session_id,
+                "session_elapsed_ms": _session_elapsed_ms(),
+                "kind": "tool_result",
+                "call_id": call_id,
+                "tool": name,
+                "device_id": device_id,
+                "started_at_utc": utc_iso(started_ns),
+                "finished_at_utc": utc_iso(finished_ns),
+                "duration_ms": duration_ms,
+                "ok": not error,
+                "is_error": bool(error),
+                "status": payload.get("status") if isinstance(payload, dict) else None,
+                "result": payload,
+            })
+        except LF24Error as exc:
+            # The hardware operation already happened; never turn a confirmed
+            # result into a failure just because the local record could not be
+            # appended. Surface the missing-record warning explicitly instead.
+            payload = {
+                **(payload if isinstance(payload, dict) else {"result": payload}),
+                "journal_warning": {
+                    "error_code": "journal_write_failed",
+                    "error": f"设备操作已返回，但结果事件未写入实验日志：{exc}",
+                },
+            }
+    return _result(payload, error)

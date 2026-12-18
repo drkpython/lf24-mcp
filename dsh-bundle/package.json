@@ -1,6 +1,6 @@
 {
   "name": "@local/lf24-mcp",
-  "version": "0.4.4",
+  "version": "0.5.0",
   "private": true,
   "type": "module",
   "description": "LF24 MCP hardware bridge bundle for DeepSeek Harness.",

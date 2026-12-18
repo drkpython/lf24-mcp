@@ -37,6 +37,10 @@ class RegistryBusyError(LF24Error):
     code = "registry_busy"
 
 
+class JournalError(LF24Error):
+    code = "journal_error"
+
+
 class DeviceOfflineError(LF24Error):
     code = "device_offline"
 

@@ -229,6 +229,11 @@ class OperationsTests(unittest.TestCase):
         self.assertTrue(payload["register_readback_verified"])
         self.assertFalse(payload["optical_output_verified"])
         self.assertEqual(payload["readback"][0]["channels"]["CH2"], 150)
+        write = payload["acknowledged_writes"][0]
+        self.assertRegex(write["attempted_at_utc"], r"^\d{4}-\d{2}-\d{2}T.*Z$")
+        self.assertRegex(write["sent_at_utc"], r"^\d{4}-\d{2}-\d{2}T.*Z$")
+        self.assertRegex(write["echo_at_utc"], r"^\d{4}-\d{2}-\d{2}T.*Z$")
+        self.assertRegex(payload["readback"][0]["observed_at_utc"], r"^\d{4}-\d{2}-\d{2}T.*Z$")
 
     def test_all_channels_of_one_block_write_all_four_then_readback(self):
         payload, error = self.ops.set_lights("LF24-1", "1", "all", 255)
@@ -328,6 +333,8 @@ class OperationsTests(unittest.TestCase):
         self.assertEqual(len(payload["positions"]), 1)
         self.assertEqual(payload["positions"][0]["channel"], "CH2")
         self.assertEqual(payload["status"], "target_verified")
+        self.assertRegex(payload["sent_at_utc"], r"^\d{4}-\d{2}-\d{2}T.*Z$")
+        self.assertRegex(payload["positions"][0]["observed_at_utc"], r"^\d{4}-\d{2}-\d{2}T.*Z$")
 
     def test_set_stirrer_rejects_bad_channel_before_serial(self):
         for channel in (0, 5, "CH1", True, -1):
@@ -436,6 +443,8 @@ class OperationsTests(unittest.TestCase):
         self.assertIn("LF24-COM3", payload["ports"])
         self.assertEqual(payload["workflow_reference"], "AGENT_WORKFLOW.md")
         self.assertIn("does not read papers", payload["planning_boundary"])
+        self.assertIn("read_journal", payload["tools"])
+        self.assertIn("journal", payload)
         self.assertEqual(self.manager.opened, 0)
 
 

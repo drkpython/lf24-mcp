@@ -13,6 +13,7 @@ from .errors import (
     ModbusExceptionError,
     TransportError,
 )
+from .journal import utc_iso, utc_now_ns
 from .protocol import (
     BLOCKS,
     STIR_CHANNELS,
@@ -36,15 +37,18 @@ def _error_details(exc):
 
 def _external_positions(raw_positions):
     """Map raw stirrer CH0..CH3 replies to the public CH1..CH4 labels."""
-    return [
-        {
+    output = []
+    for position in raw_positions:
+        item = {
             "block": position["block"],
             "channel": f"CH{int(position['ch']) + 1}",
             "target_rpm": position["target_rpm"],
             "actual_rpm": position["actual_rpm"],
         }
-        for position in raw_positions
-    ]
+        if position.get("observed_at_utc"):
+            item["observed_at_utc"] = position["observed_at_utc"]
+        output.append(item)
+    return output
 
 
 class LF24Operations:
@@ -87,8 +91,11 @@ class LF24Operations:
                 "set_lights": "Set one light channel CH1..CH4, or all four channels on selected Blocks.",
                 "set_channel": "Set one Block/channel stirrer target, confirm it, then set same-numbered light and confirm it.",
                 "apply_all": "Set all stirrers, confirm target, then set all lights and confirm readback.",
+                "read_journal": "Read the append-only local experiment journal: actual MCP tool calls with timestamps/arguments/results and agent notes. Page backwards with before_event_id.",
+                "append_journal_note": "Append a free-text note/tags to the local journal for the agent's own notebook. Does not touch hardware. Notes are self-declared.",
             },
             "workflows": [
+                "read_journal(limit=20) to recover recent actual actions/notes after a context reset; append_journal_note(...) for your own observation or plan.",
                 "scan_ports(probe=true) to find and auto-bind real LF24 devices.",
                 "get_status(device_id='LF24-COM3') for a read-only snapshot.",
                 "set_stirrer(device_id='LF24-COM3', block='1', channel=2, rpm=800).",
@@ -106,6 +113,12 @@ class LF24Operations:
                 "Use one order everywhere: stirrers set and confirmed first, then lights set and confirmed; there is no special lights-off-first ordering rule."
             ),
             "workflow_reference": "AGENT_WORKFLOW.md",
+            "journal": {
+                "directory": str(self.settings.state_dir / "journal"),
+                "format": "append-only JSONL grouped by UTC date; read with read_journal",
+                "time_basis": "ts_utc UTC RFC3339; session_elapsed_ms/duration_ms from monotonic clock",
+                "limit": "Records MCP tool calls and agent notes only; not a certified ELN and cannot see changes made outside this MCP process.",
+            },
             "safety": (
                 "Stirrer RPM and light brightness change physical motion/output immediately. Confirm targets with the user. "
                 "Never auto-retry a write with unknown outcome. A register readback is not a photometric measurement. "
@@ -171,6 +184,9 @@ class LF24Operations:
             try:
                 frame = build_stir_request_frame(block)
                 parsed = bus.request_ascii(frame, block)
+                observed_at = utc_iso()
+                for position in parsed:
+                    position["observed_at_utc"] = observed_at
                 positions.extend(parsed)
                 completed.append(block)
             except LF24Error as exc:
@@ -253,6 +269,7 @@ class LF24Operations:
                 }, True
 
             base["command_sent"] = True
+            base["sent_at_utc"] = utc_iso()
             if self.settings.readback_delay_s:
                 time.sleep(self.settings.readback_delay_s)
             blocks = list(BLOCKS) if block == "all" else [block]
@@ -315,6 +332,7 @@ class LF24Operations:
                     "slave": slave,
                     "channels": dict(zip(LIGHT_CHANNELS, values)),
                     "readback_ok": True,
+                    "observed_at_utc": utc_iso(),
                 })
             except LF24Error as exc:
                 errors.append({"block": block, "slave": slave, "phase": "light_readback", **_error_details(exc)})
@@ -381,10 +399,19 @@ class LF24Operations:
                     "register": f"0x{register:04X}",
                     "value": value,
                     "tx_hex": frame.hex(" "),
+                    "attempted_at_utc": utc_iso(),
                 }
                 try:
+                    sent_ns = utc_now_ns()
                     response = bus.modbus_write(frame)
-                    acknowledged.append({**item, "response_hex": response.hex(" "), "echo_confirmed": True})
+                    echo_ns = utc_now_ns()
+                    acknowledged.append({
+                        **item,
+                        "sent_at_utc": utc_iso(sent_ns),
+                        "echo_at_utc": utc_iso(echo_ns),
+                        "response_hex": response.hex(" "),
+                        "echo_confirmed": True,
+                    })
                 except TransportError as exc:
                     failure = {
                         **item,

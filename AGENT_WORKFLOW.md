@@ -13,8 +13,9 @@ For colloquial positions (“第一排第五个眼”, “整个 Block”, “�
 - Validates ranges: stirrer RPM `0` or `200..3000`; light raw value `0..255`.
 - Writes real ASCII stirrer frames / Modbus light registers over the bound serial port.
 - Reads targets and actual RPM back after stirrer SET; reads light registers back after light writes.
-- Enforces a 200 ms minimum gap between serial commands and per-call port exclusion.
+- Enforces a 200 ms minimum gap between serial commands within one MCP process and per-call port exclusion across MCP processes (not a cross-software arbiter).
 - Returns structured success, partial, mismatch, timeout and outcome-unknown states with MCP `isError=true` when not confirmed.
+- Auto-appends durable local JSONL journal events for validated MCP calls and supports agent free-text notes via `read_journal`/`append_journal_note`; write tools record intent before sending.
 
 **Must be done by the agent, not assumed to be inside the MCP server**
 
@@ -29,7 +30,7 @@ For colloquial positions (“第一排第五个眼”, “整个 Block”, “�
 - Literature retrieval, DOI validation, paper summarisation, scientific planning or autonomous hypothesis generation.
 - Photometric measurement, wavelength/spectrum sensing, optical uniformity or optical-power/irradiance calibration. Only electrical power data may be supplied; electrical power and optical power are different quantities.
 - External chiller/coolant control or flow/temperature interlock. High-power configurations may require external water cooling; the MCP cannot verify it. Timed start/stop, temperature/pH/atmosphere control, sample analysis or feedback-driven optimisation are also not implemented.
-- A durable experiment/audit database with provenance, user confirmation signatures or GLP records. Preserve such evidence in the conversation or the user's own lab system; do not claim the MCP server stores it.
+- A certified ELN/GLP system with signatures, approval workflow, provenance attestation or external-state capture. The raw local journal records actual MCP interactions and free-text notes (see G below) but is not a validated compliance record.
 - Unattended end-to-end scientific discovery. Current operation is agent-assisted, human-confirmed execution of the capabilities exposed by the tools.
 
 ## 2. Evidence-first workflow
@@ -96,6 +97,14 @@ Do not start the reaction from a general "reproduce this paper" instruction if t
 - Inspect returned status fields. Magnet: `target_verified=true` and `isError=false` for target confirmation; actual speed is `actual_rpm`/`actual_at_target_now`, not guaranteed settled. Lights: only `status="register_values_verified"` is success; `optical_output_verified` is always false.
 - On `isError=true`, do not continue dependent steps or automatically resend. Report the completed/partial/unknown portion with the returned error codes and evidence. A transport timeout can leave hardware state unknown.
 
+### G. Keep a real lab record in the journal
+
+- The MCP server automatically appends actual MCP calls to its local JSONL journal (default `<state_dir>/journal/YYYYMMDD.jsonl`): UTC timestamps, session elapsed time, tool, arguments, result/isError, duration, and per-action timestamps where returned. For hardware writes, a `tool_intent` event is written before sending; the matching `tool_result` uses the same `call_id`. If the intent cannot be written, the write is refused. This is the raw record of what the agent actually did, not what it remembers doing.
+- On starting a session or after losing context, call `read_journal(limit=..., device_id=...)` to recover actual recent operations and notes. Page older with `next_before_event_id`. You may use any notebook structure you like; the MCP does not dictate one.
+- Use `append_journal_note(text, tags?, device_id?)` for your own free-text observations, plans, citations, assumptions, sample labels, or conclusions. It never touches hardware. Clearly distinguish your note from a tool-observed fact.
+- Time: quote `ts_utc` in UTC (or convert for display with an explicit zone); use `duration_ms`/`session_elapsed_ms` for elapsed intervals, not subtraction of wall-clock strings. For sequential `set_lights`/`apply_all`, cite the per-write `sent_at_utc`/`echo_at_utc`/`observed_at_utc` fields if you need to explain staggered actuator start times. Do not claim simultaneous starts if the timestamps show a stagger.
+- The journal sees only this MCP process's calls and notes. It is not a certified ELN/GLP record and cannot observe changes made by an on-device HMI, another program, or the physical world. Notes are self-declared, not verified. A researcher-facing record should state its source (MCP event, agent note, or external measurement).
+
 ## 3. Reporting boundary: what you may say
 
 **Accurate:** "The agent identified the paper's conflicting identifiers, extracted the stated stirring conditions, mapped the supported subset to LF24's four public channels, flagged that wavelength/irradiance could not be matched by the available light controls, presented options, and after user confirmation set and read back the mechanical targets."
@@ -106,6 +115,7 @@ Do not start the reaction from a general "reproduce this paper" instruction if t
 - "Fully autonomous/unattended closed loop" when a human chose the option or when there is no result feedback/adaptive next round. The current path is **literature-assisted planning → physical constraint check → human confirmation → controlled execution**. It is not an autonomous scientist and not a verified dry-wet optimisation loop.
 - "Brightness 255 means the paper received exactly 5000 mW" or "50% brightness means half the optical power" — the supplied rating may be electrical power only; it is not a measured optical output, irradiance or calibrated linear scale. A percentage/“一半” can be treated as an approximate electrical-drive/raw-setting fraction for conversation, but label it as an assumption and check the customer BOM rather than hard-coding a physical equivalence.
 - "Reaction succeeded/performance improved" from host setpoints alone. MCP returns control settings, not chemical results.
+- "The journal is a complete/certified lab record" — it logs actual MCP calls and self-declared notes locally; it is not a signed ELN/GLP system and cannot see changes outside this MCP process.
 - "All agents were tested" unless that actual client session was run. The protocol is MCP stdio and has compatibility checks; report only tested clients/versions as tested.
 - "The device identifies its own serial number/spectrum/temperature" — no such readback is exposed here. Identity is software bound to port/USB descriptors.
 
@@ -113,8 +123,8 @@ Do not start the reaction from a general "reproduce this paper" instruction if t
 
 These are legitimate future directions if the project grows from controlled execution to a reproducible autonomous workflow; they are roadmap, not current claims:
 
-1. **Structured experiment manifest** — source identifiers, extracted conditions with provenance/citations, device-to-paper channel map, chosen option, requested values, readbacks, operator and timestamps.
-2. **Durable audit log** — append-only local run record around every MCP call, including failures/outcomes unknown, with export for reports.
+1. **Structured experiment manifest** — source identifiers, extracted conditions with provenance/citations, device-to-paper channel map, chosen option, requested values, readbacks, operator and timestamps. The raw journal is implemented; an enforced experiment schema is not.
+2. **Certified ELN/GLP export/signing** — the raw local journal is implemented; signing, approval, retention policy, customer BOM provenance attestation and external-HMI state capture are not.
 3. **Capability manifest with explicit unknowns** — per-device firmware, wavelength/spectrum, calibrated optical ranges, allowed timing, identity readback; never inferred from marketing names.
 4. **Timing/profile execution** — only after hardware and emergency-stop behavior are validated and explicitly exposed.
 5. **Result feedback and next-round planning** — requires external analytical data ingestion and validation; not part of the current control protocol.

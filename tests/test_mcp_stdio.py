@@ -29,20 +29,24 @@ class HardwareMcpStdioTests(unittest.TestCase):
     def test_handshake_tools_and_llm_instructions(self):
         async def check(session, init, tmp):
             self.assertEqual(init.serverInfo.name, "lf24-mcp")
-            self.assertEqual(init.serverInfo.version, "0.4.4")
+            self.assertEqual(init.serverInfo.version, "0.5.0")
             instructions = init.instructions or ""
-            for phrase in ("REAL parallel photochemical reactor", "CH1..CH4", "200..3000", "CRLF", "SET has no ACK", "scan_ports", "LF24-COM3", "Modbus function 0x03", "register_values_verified", "200 ms", "PLANNING AND CLAIM BOUNDARY", "NOT full literature replication", "stirrers set and confirmed first, then lights set and confirmed", "external chiller", "electrical power only"):
+            for phrase in ("REAL parallel photochemical reactor", "CH1..CH4", "200..3000", "CRLF", "SET has no ACK", "scan_ports", "LF24-COM3", "Modbus function 0x03", "register_values_verified", "200 ms", "PLANNING AND CLAIM BOUNDARY", "NOT full literature replication", "stirrers set and confirmed first, then lights set and confirmed", "external chiller", "electrical power only", "JOURNAL: For actual lab records", "read_journal", "append_journal_note"):
                 self.assertIn(phrase, instructions)
             listing = await session.list_tools()
             names = {t.name for t in listing.tools}
             self.assertEqual(names, {
                 "get_device_guide", "scan_ports", "list_devices", "bind_device", "unbind_device",
                 "get_status", "get_stirrer", "set_stirrer", "get_lights", "set_lights", "set_channel", "apply_all",
+                "read_journal", "append_journal_note",
                 "read_stirring", "read_lights", "set_stirring", "set_block_light",
             })
             by_name = {t.name: t for t in listing.tools}
             for tool in listing.tools:
-                self.assertIn("[REAL HARDWARE]", tool.description)
+                if tool.name in ("read_journal", "append_journal_note"):
+                    self.assertIn("[LOCAL JOURNAL]", tool.description)
+                else:
+                    self.assertIn("[REAL HARDWARE]", tool.description)
                 self.assertIs(tool.inputSchema["additionalProperties"], False)
             self.assertNotIn("ch", by_name["set_block_light"].inputSchema["properties"])
             self.assertEqual(by_name["set_stirrer"].inputSchema["properties"]["rpm"]["maximum"], 3000)
@@ -54,6 +58,8 @@ class HardwareMcpStdioTests(unittest.TestCase):
             self.assertTrue(by_name["get_lights"].annotations.idempotentHint)
             self.assertEqual(set(by_name["set_lights"].inputSchema["properties"]["channel"]["enum"]), {"CH1", "CH2", "CH3", "CH4", "all"})
             self.assertFalse(by_name["scan_ports"].annotations.readOnlyHint)
+            self.assertTrue(by_name["read_journal"].annotations.readOnlyHint)
+            self.assertFalse(by_name["append_journal_note"].annotations.idempotentHint)
             for write_name in ("bind_device", "unbind_device", "set_stirrer", "set_stirring", "set_lights", "set_block_light", "set_channel", "apply_all"):
                 self.assertFalse(by_name[write_name].annotations.idempotentHint, write_name)
 
@@ -72,6 +78,48 @@ class HardwareMcpStdioTests(unittest.TestCase):
 
         self.run_session(check)
 
+    def test_journal_records_actual_tool_call_and_agent_note(self):
+        async def check(session, init, tmp):
+            listing = await session.call_tool("list_devices", {})
+            self.assertFalse(listing.isError)
+            note = await session.call_tool("append_journal_note", {"text": "准备 Block2 复核；尚未写入设备。", "tags": ["plan", "block2"]})
+            self.assertFalse(note.isError, note)
+            self.assertEqual(note.structuredContent["status"], "note_recorded")
+            self.assertEqual(note.structuredContent["event"]["kind"], "note")
+            first = await session.call_tool("read_journal", {"limit": 10})
+            self.assertFalse(first.isError, first)
+            events = first.structuredContent["events"]
+            self.assertGreaterEqual(len(events), 2)
+            tools = [e.get("tool") for e in events if e.get("kind") == "tool_result"]
+            self.assertIn("list_devices", tools)
+            notes = [e for e in events if e.get("kind") == "note"]
+            self.assertEqual(notes[-1]["text"], "准备 Block2 复核；尚未写入设备。")
+            self.assertEqual(notes[-1]["tags"], ["plan", "block2"])
+            self.assertTrue(all("ts_utc" in e and "event_id" in e for e in events))
+            self.assertTrue(all("session_elapsed_ms" in e for e in events))
+            # Reading the journal must not append a read_journal event itself.
+            second = await session.call_tool("read_journal", {"limit": 10})
+            self.assertEqual(second.structuredContent["total_matching"], first.structuredContent["total_matching"])
+
+        self.run_session(check)
+
+    def test_failed_hardware_write_is_journaled_with_intent_and_error_result(self):
+        async def check(session, init, tmp):
+            failed = await session.call_tool("set_stirrer", {"device_id": "LF24-1", "block": 1, "channel": 1, "rpm": 800})
+            self.assertTrue(failed.isError)
+            log = await session.call_tool("read_journal", {"limit": 10})
+            events = log.structuredContent["events"]
+            intents = [e for e in events if e.get("kind") == "tool_intent" and e.get("tool") == "set_stirrer"]
+            results = [e for e in events if e.get("kind") == "tool_result" and e.get("tool") == "set_stirrer"]
+            self.assertEqual(len(intents), 1)
+            self.assertEqual(len(results), 1)
+            self.assertEqual(intents[0]["call_id"], results[0]["call_id"])
+            self.assertTrue(results[0]["is_error"])
+            self.assertEqual(results[0]["result"]["error_code"], "device_not_bound")
+            self.assertIn("duration_ms", results[0])
+
+        self.run_session(check)
+
     def test_device_guide_is_readable_without_hardware(self):
         async def check(session, init, tmp):
             result = await session.call_tool("get_device_guide", {})
@@ -81,6 +129,8 @@ class HardwareMcpStdioTests(unittest.TestCase):
             self.assertIn("CH1-CH4", payload["channels"])
             self.assertIn("LF24-COM3", payload["ports"])
             self.assertEqual(payload["workflow_reference"], "AGENT_WORKFLOW.md")
+            self.assertIn("append_journal_note", payload["tools"])
+            self.assertIn("journal", payload)
             self.assertIn("never call partial mechanical or raw-light execution full literature replication", payload["planning_boundary"])
             self.assertIn("there is no special lights-off-first ordering rule", payload["planning_boundary"])
             self.assertIn("external chiller", payload["planning_boundary"])
