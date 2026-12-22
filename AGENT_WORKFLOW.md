@@ -18,6 +18,7 @@ For colloquial positions (“第一排第五个眼”, “整个 Block”, “�
 - Enforces a 200 ms minimum gap between serial commands within one MCP process and per-call port exclusion across MCP processes (not a cross-software arbiter).
 - Returns structured success, partial, mismatch, timeout and outcome-unknown states with MCP `isError=true` when not confirmed.
 - Auto-appends durable local JSONL journal events for validated MCP calls and supports agent free-text notes via `read_journal`/`append_journal_note`; write tools record intent before sending.
+- Runs one non-blocking GitHub Releases version check at server startup (2.5 s timeout, failures silent) and may attach a once-per-session update notice to a successful tool response; `get_version_info` exposes cached status. This is software metadata only.
 
 **Must be done by the agent, not assumed to be inside the MCP server**
 
@@ -117,6 +118,13 @@ Do not start the reaction from a general "reproduce this paper" instruction if t
 - **没有已验证的全局急停：** 串口重置、关闭软件、卸载或禁用插件都不会代替停机；`rpm=0` 只是对指定磁搅通道的正常写入，需回读确认。
 - **瞬时目标回读不一致且回包合法**（没有串板/乱码/CRC 错误）：可能是回读延迟或 PID 调节，不是串口占用乱码。等待后用 `get_stirrer` 只读复查；不要盲目重发 SET，也不要改 PID、超时或重试策略。
 - 机器的错误结果带 `hint`/`next_step`，`get_device_guide().getrpm_contention` 和 [HARDWARE.md](HARDWARE.md) 的“现场必读”有完整用户话术、排障表和恢复顺序。不得把这页内容解释为“MCP 能检测/关闭 GetRPM”。
+
+### I. 版本更新提示：只告知，不自动做任何事
+
+- 服务端启动时在后台做一次 GitHub Releases API 查询（超时 2.5 秒）；失败/离线静默，不影响启动和当前实验。`get_version_info` 可随时只读查询 `current_version`、`latest_version`、`update_available`、`check_status`、`checked_at`、`update_message`；`automatic_update` 始终为 false。
+- 如果已知新版本，本次服务会话中最多一次成功工具响应会附带 `update_available`、`latest_version`、`current_version`、`update_message`。提示是信息，不是命令：不要因此停止/重试写入、改变回读确认、改变 GetRPM 规则或打断实验。
+- 若要告知用户，可说：“检测到 LF24 MCP 新版本 x.y.z，当前版本 v0.7.0。可在方便时重新运行安装指令并重启客户端；不会自动更新，也不影响当前实验。”
+- 不要自动下载、安装、替换、重启，也不要因为看到更新而改变任何硬件目标或重新执行实验步骤。只有用户明确要在方便时更新时，才给出 `INSTALL.md#更新与版本检查` 的安装命令。网络失败不是错误，也不要报告为故障。
 
 ## 3. Reporting boundary: what you may say
 

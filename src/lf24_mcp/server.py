@@ -13,15 +13,17 @@ from .errors import LF24Error
 from .journal import Journal, new_event_id, new_session_id, utc_iso, utc_now_ns
 from .operations import LF24Operations
 from .settings import Settings
+from .version_check import CURRENT_VERSION, VersionChecker
 
 _ops: LF24Operations | None = None
 _settings: Settings | None = None
 _journal: Journal | None = None
 _session_id: str | None = None
 _session_started_mono_ns: int = time.monotonic_ns()
+_version_checker: VersionChecker | None = None
 
 WRITE_TOOLS = {"set_stirrer", "set_stirring", "set_lights", "set_block_light", "set_channel", "apply_all"}
-EXCLUDED_AUTO_LOG = {"get_device_guide", "read_journal", "append_journal_note"}
+EXCLUDED_AUTO_LOG = {"get_device_guide", "read_journal", "append_journal_note", "get_version_info"}
 
 INSTRUCTIONS = """LF24 is a REAL parallel photochemical reactor controlled over one USB-CH340 serial port at 115200 8N1. Tool calls can change physical motion and light output.
 
@@ -41,22 +43,28 @@ PLANNING AND CLAIM BOUNDARY: This server exposes controls; it does NOT retrieve 
 
 SAFETY: Start with scan_ports (or list_devices if already bound). Never guess a port from a device name; auto-binding is by user-authorized read-only identification. Users may switch a bound device or USB identity; run scan_ports again to re-identify. rpm=0 is the normal stop setting for targeted stirrers; brightness 0 turns selected lights off. There is no separate verified global emergency-stop or reset command. External cooling is outside MCP; never claim thermal safety from a register readback. Unbind/uninstall/close does NOT stop the instrument. Report errors faithfully and stop dependent steps after isError=true.
 
-JOURNAL: For actual lab records, this server automatically appends durable local JSONL events for MCP tool calls (UTC timestamp, session elapsed time, tool arguments, result/isError, duration, plus per-action timestamps where returned). Use read_journal to retrieve recent events or page backwards; append_journal_note writes a free-text note/tags from the agent that does NOT touch hardware. Agents decide their own notebook format; this is the raw instrument interaction record, not a certified ELN. It cannot see changes made outside this MCP process. Time basis: UTC RFC3339 ts_utc; use monotonic session_elapsed_ms/duration_ms for durations. Never treat notes as verified hardware facts."""
+JOURNAL: For actual lab records, this server automatically appends durable local JSONL events for MCP tool calls (UTC timestamp, session elapsed time, tool arguments, result/isError, duration, plus per-action timestamps where returned). Use read_journal to retrieve recent events or page backwards; append_journal_note writes a free-text note/tags from the agent that does NOT touch hardware. Agents decide their own notebook format; this is the raw instrument interaction record, not a certified ELN. It cannot see changes made outside this MCP process. Time basis: UTC RFC3339 ts_utc; use monotonic session_elapsed_ms/duration_ms for durations. Never treat notes as verified hardware facts.
+
+VERSION / UPDATE (INFORMATIONAL ONLY): get_version_info returns current_version, cached latest_version, update_available, check_status, checked_at and update_message. At startup the server starts one background check of the GitHub Releases API with a 2.5 s timeout; it never blocks startup or tool calls, and failures/offline are silently represented as check_status=unavailable, not as errors. If a newer release is known, one brief update notice (update_available=true, latest_version, current_version, update_message) may be attached ONCE per server session to a successful tool response. This is information only: never download, install, replace, restart, or interrupt any experiment or hardware operation because of an update; do not retry or change a write because of it. If convenient, tell the user they can rerun the latest installation command and restart the client. Network unavailability or no update means no notice is shown. Use one_shot semantics; there is no update-related serial I/O."""
 
 
 def configure(operations: LF24Operations, settings: Settings):
-    global _ops, _settings, _journal, _session_id, _session_started_mono_ns
+    global _ops, _settings, _journal, _session_id, _session_started_mono_ns, _version_checker
     _ops = operations
     _settings = settings
     _journal = Journal(settings.state_dir)
     _session_id = new_session_id()
     _session_started_mono_ns = time.monotonic_ns()
+    _version_checker = VersionChecker(current_version=CURRENT_VERSION)
+    _version_checker.start()
 
 
-def _tool(name, description, properties, required=None, readonly=False, destructive=False, idempotent=False, hardware=True):
+def _tool(name, description, properties, required=None, readonly=False, destructive=False, idempotent=False, hardware=True, prefix=None):
+    if prefix is None:
+        prefix = "[REAL HARDWARE] " if hardware else "[LOCAL JOURNAL] "
     return types.Tool(
         name=name,
-        description=("[REAL HARDWARE] " if hardware else "[LOCAL JOURNAL] ") + description,
+        description=prefix + description,
         inputSchema={
             "type": "object",
             "properties": properties,
@@ -83,6 +91,12 @@ def _tools():
     rpm = {"type": "integer", "minimum": 0, "maximum": settings.max_rpm, "description": f"Target RPM: 0 stops, or {settings.min_running_rpm}..{settings.max_rpm} inclusive. Values 1..{settings.min_running_rpm - 1} are rejected."}
     return [
         _tool("get_device_guide", "Return LF24 hardware topology, channel conventions, ranges, timing, tools, workflows, journal guidance and safety. Text-only; no serial I/O.", {}, readonly=True, idempotent=True),
+        _tool(
+            "get_version_info",
+            "Return LF24 MCP software version and cached non-blocking update-check status: current_version, latest_version, update_available, check_status, checked_at, update_message. Read-only software metadata only; no serial access, no hardware changes, no download/install/restart. The one-shot startup check queries the GitHub Releases API with a 2.5 s timeout; failure or network unavailability is reported only as check_status=unavailable and never raises or blocks. A newer-release notice is attached at most once per server session to a successful tool response; it never interrupts or changes an experiment.",
+            {},
+            readonly=True, idempotent=True, hardware=False, prefix="[LOCAL INFO] ",
+        ),
         _tool(
             "scan_ports",
             "List serial ports. probe=true (default) sends only read-only stirrer REQ and light Modbus 0x03 probes to every serial port, strictly identifies LF24, and auto-binds found devices by port name (COM3 -> LF24-COM3). probe=false only lists ports. No magnetic/light target is written.",
@@ -128,7 +142,7 @@ def _tools():
     ]
 
 
-APP = Server("lf24-mcp", version="0.6.0", instructions=INSTRUCTIONS)
+APP = Server("lf24-mcp", version=CURRENT_VERSION, instructions=INSTRUCTIONS)
 
 
 @APP.list_tools()
@@ -137,6 +151,10 @@ async def list_tools():
 
 
 def _result(payload, error=False):
+    if not error and isinstance(payload, dict) and _version_checker is not None:
+        notice = _version_checker.take_notice()
+        if notice:
+            payload = {**payload, **notice}
     return types.CallToolResult(
         content=[types.TextContent(type="text", text=json.dumps(payload, ensure_ascii=False, indent=2))],
         structuredContent=payload,
@@ -154,6 +172,35 @@ def _session_elapsed_ms():
 
 def _error_payload(exc):
     return {"ok": False, "simulation": False, "hardware_access": True, **exc.as_dict()}
+
+
+def _version_info_payload():
+    if _version_checker is None:
+        info = {
+            "current_version": CURRENT_VERSION,
+            "latest_version": None,
+            "update_available": False,
+            "check_status": "unavailable",
+            "checked_at": None,
+            "update_message": None,
+            "check_source": "GitHub Releases API (latest release)",
+            "check_timeout_s": None,
+            "automatic_update": False,
+        }
+    else:
+        info = _version_checker.snapshot()
+    return {
+        "ok": True,
+        "status": "version_info",
+        **info,
+        "notice_policy": "At most one automatic update notice per server session; only when a newer release is already known.",
+        "next_step": (
+            "If update_available is true and convenient for the user, rerun the latest installation command and restart the client; "
+            "never interrupt an experiment, download, install, or restart automatically."
+        ),
+        "hardware_access": False,
+        "serial_access": False,
+    }
 
 
 def _dispatch(name, arguments):
@@ -211,6 +258,8 @@ async def call_tool(name, arguments):
             "error": first.message, "path": list(first.absolute_path), "tool": name,
         }, True)
 
+    if name == "get_version_info":
+        return _result(_version_info_payload())
     if name == "read_journal":
         try:
             payload = _journal.read(

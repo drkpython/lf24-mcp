@@ -1,5 +1,16 @@
 # 更新记录
 
+## v0.7.0
+
+新增只提示、不自动替换的软件版本检查，并把安装入口切换为 `uvx` 的最新发布通道。
+
+- **分发方式核实**：本项目未发布 npm 包，实际是 Python 包，通过 `uvx` 从 GitHub 运行，另有 Release ZIP/离线安装。README/INSTALL 的默认 uvx 命令改为 `git+https://github.com/drkpython/lf24-mcp.git@main`；`@main` 表示每次启动解析远程 main，用于“下次启动取最新”。需要锁定/离线/复现时保留固定 tag（当前 `v0.7.0`，例如 `@v0.7.0`）与 ZIP 方式；`@main` 启动要求能访问 GitHub，不建议在常驻命令用 `--refresh`。
+- **服务端检查**：新增 `version_check.py`。`configure()` 启动一个守护线程，向 GitHub Releases API `/repos/drkpython/lf24-mcp/releases/latest` 发一次 GET，短超时 **2.5 秒**；网络失败、超时、限流、异常 JSON、非法 tag 全部静默为 `unavailable`，不阻塞启动或任何工具调用。只比较 `x.y.z`（兼容 v 前缀/预发布），只有严格更新才提示。
+- **只读状态**：新增 `get_version_info`（`[LOCAL INFO]`，不访问串口/不写日志/不改硬件），返回 current/latest/update_available/check_status/checked_at/update_message/check_timeout_s/automatic_update=false；检查仍在进行时显示 `pending`，不等待网络。
+- **不刷屏提示**：新版本已知时，本次服务会话的第一个成功工具响应附带一次 `update_available`、`latest_version`、`current_version`、`update_message`；之后不再出现。无更新或失败时不加字段。文案：“检测到 LF24 MCP 新版本 x.y.z，当前版本 v0.7.0。可重新运行安装指令更新，不影响当前实验。”
+- **绝不自动更新**：不下载、不安装、不替换、不重启、不改配置；不打断正在写入或实验，不重试写入、不改回读确认/GetRPM 警示/冷却/功率/通道说明。禁用开关 `LF24_UPDATE_CHECK=0`；内部镜像/测试可用 `LF24_UPDATE_ENDPOINT` 覆盖为兼容 Releases API JSON 的端点。
+- 版本常量统一到 `version_check.CURRENT_VERSION`（`__init__.__version__`、MCP `serverInfo.version`、文档与安装入口统一为 v0.7.0）；`dsh-bundle` 启动参数改为 `@main`，包版本 0.7.0。新增离线单元/MCP 集成/文档测试；未操作真实仪器。官网当前没有 MCP 安装页面，本次无法修改官网，完整安装文案见 README/INSTALL。
+
 ## v0.6.0
 
 以文档和错误提示为主，不改线协议、校验规则、成功状态、超时、PID 或写入重试策略。

@@ -446,7 +446,10 @@ class OperationsTests(unittest.TestCase):
         self.assertEqual(payload["workflow_reference"], "AGENT_WORKFLOW.md")
         self.assertIn("does not read papers", payload["planning_boundary"])
         self.assertIn("read_journal", payload["tools"])
+        self.assertIn("get_version_info", payload["tools"])
         self.assertIn("journal", payload)
+        self.assertEqual(payload["current_version"], "0.7.0")
+        self.assertFalse(payload["version_info"]["automatic_update"])
         contention = payload["getrpm_contention"]
         self.assertEqual(contention["user_message"], GETRPM_USER_MESSAGE)
         self.assertIn("GetRPM", contention["mechanism"])

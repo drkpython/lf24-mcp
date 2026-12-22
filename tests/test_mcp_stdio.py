@@ -17,6 +17,8 @@ class HardwareMcpStdioTests(unittest.TestCase):
             with tempfile.TemporaryDirectory(prefix="lf24-mcp-stdio-test-") as tmp:
                 env = os.environ.copy()
                 env["LF24_STATE_DIR"] = tmp
+                # Offline tests must never make a background version-check request.
+                env["LF24_UPDATE_CHECK"] = "0"
                 src = str(Path(__file__).resolve().parents[1] / "src")
                 env["PYTHONPATH"] = src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
                 # Launch the working-tree package, not a previously installed wheel.
@@ -31,21 +33,23 @@ class HardwareMcpStdioTests(unittest.TestCase):
     def test_handshake_tools_and_llm_instructions(self):
         async def check(session, init, tmp):
             self.assertEqual(init.serverInfo.name, "lf24-mcp")
-            self.assertEqual(init.serverInfo.version, "0.6.0")
+            self.assertEqual(init.serverInfo.version, "0.7.0")
             instructions = init.instructions or ""
-            for phrase in ("REAL parallel photochemical reactor", "CH1..CH4", "200..3000", "CRLF", "SET has no ACK", "scan_ports", "LF24-COM3", "Modbus function 0x03", "register_values_verified", "200 ms", "PLANNING AND CLAIM BOUNDARY", "NOT full literature replication", "stirrers set and confirmed first, then lights set and confirmed", "external chiller", "electrical power only", "JOURNAL: For actual lab records", "read_journal", "append_journal_note", "MORE THAN ONE MASTER / GETRPM CONTENTION", "GetRPM", "read-only recheck", "never auto-resend SET"):
+            for phrase in ("REAL parallel photochemical reactor", "CH1..CH4", "200..3000", "CRLF", "SET has no ACK", "scan_ports", "LF24-COM3", "Modbus function 0x03", "register_values_verified", "200 ms", "PLANNING AND CLAIM BOUNDARY", "NOT full literature replication", "stirrers set and confirmed first, then lights set and confirmed", "external chiller", "electrical power only", "JOURNAL: For actual lab records", "read_journal", "append_journal_note", "MORE THAN ONE MASTER / GETRPM CONTENTION", "GetRPM", "read-only recheck", "never auto-resend SET", "VERSION / UPDATE (INFORMATIONAL ONLY)", "get_version_info", "one brief update notice"):
                 self.assertIn(phrase, instructions)
             listing = await session.list_tools()
             names = {t.name for t in listing.tools}
             self.assertEqual(names, {
-                "get_device_guide", "scan_ports", "list_devices", "bind_device", "unbind_device",
+                "get_device_guide", "get_version_info", "scan_ports", "list_devices", "bind_device", "unbind_device",
                 "get_status", "get_stirrer", "set_stirrer", "get_lights", "set_lights", "set_channel", "apply_all",
                 "read_journal", "append_journal_note",
                 "read_stirring", "read_lights", "set_stirring", "set_block_light",
             })
             by_name = {t.name: t for t in listing.tools}
             for tool in listing.tools:
-                if tool.name in ("read_journal", "append_journal_note"):
+                if tool.name == "get_version_info":
+                    self.assertIn("[LOCAL INFO]", tool.description)
+                elif tool.name in ("read_journal", "append_journal_note"):
                     self.assertIn("[LOCAL JOURNAL]", tool.description)
                 else:
                     self.assertIn("[REAL HARDWARE]", tool.description)
@@ -61,6 +65,8 @@ class HardwareMcpStdioTests(unittest.TestCase):
             self.assertEqual(set(by_name["set_lights"].inputSchema["properties"]["channel"]["enum"]), {"CH1", "CH2", "CH3", "CH4", "all"})
             self.assertFalse(by_name["scan_ports"].annotations.readOnlyHint)
             self.assertTrue(by_name["read_journal"].annotations.readOnlyHint)
+            self.assertTrue(by_name["get_version_info"].annotations.readOnlyHint)
+            self.assertTrue(by_name["get_version_info"].annotations.idempotentHint)
             self.assertFalse(by_name["append_journal_note"].annotations.idempotentHint)
             for write_name in ("bind_device", "unbind_device", "set_stirrer", "set_stirring", "set_lights", "set_block_light", "set_channel", "apply_all"):
                 self.assertFalse(by_name[write_name].annotations.idempotentHint, write_name)
@@ -143,6 +149,28 @@ class HardwareMcpStdioTests(unittest.TestCase):
             self.assertIn("不能锁定、抢占、检测、关闭或修改", contention["mcp_cannot"])
             self.assertIn("GetRPM 现在是否开启", contention["ask_user"])
             self.assertTrue(any("只读完整复查" in step for step in contention["recovery_order"]))
+            self.assertIn("get_version_info", payload["tools"])
+            self.assertFalse(payload["version_info"]["automatic_update"])
+            self.assertEqual(payload["current_version"], "0.7.0")
+
+        self.run_session(check)
+
+    def test_version_info_is_read_only_and_reports_disabled_check_in_offline_tests(self):
+        async def check(session, init, tmp):
+            result = await session.call_tool("get_version_info", {})
+            self.assertFalse(result.isError, result)
+            payload = result.structuredContent
+            self.assertTrue(payload["ok"])
+            self.assertEqual(payload["status"], "version_info")
+            self.assertEqual(payload["current_version"], "0.7.0")
+            self.assertFalse(payload["update_available"])
+            self.assertEqual(payload["check_status"], "disabled")
+            self.assertFalse(payload["automatic_update"])
+            self.assertFalse(payload["hardware_access"])
+            self.assertFalse(payload["serial_access"])
+            # Version information is not hardware activity and should not create a journal event.
+            log = await session.call_tool("read_journal", {"limit": 10})
+            self.assertEqual(log.structuredContent["total_matching"], 0)
 
         self.run_session(check)
 

@@ -10,8 +10,9 @@ from .manager import DeviceManager
 from .operations import LF24Operations
 from .server import APP, configure
 from .settings import Settings
+from .version_check import CURRENT_VERSION
 
-__version__ = "0.6.0"
+__version__ = CURRENT_VERSION
 
 
 async def _serve():

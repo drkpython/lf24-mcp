@@ -31,6 +31,7 @@ from .protocol import (
     build_stir_request_frame,
     build_stir_set_frame,
 )
+from .version_check import CURRENT_VERSION
 
 LIGHT_CHANNELS = ("CH1", "CH2", "CH3", "CH4")
 
@@ -72,6 +73,7 @@ class LF24Operations:
         return {
             "ok": True,
             "device": "LF24 parallel photochemical reactor",
+            "current_version": CURRENT_VERSION,
             "topology": (
                 "6 Blocks (1-6). Each Block has one magnetic stirrer board and one light control board. "
                 "All MCP-visible channels are named CH1-CH4. Light slave number equals Block number."
@@ -97,6 +99,7 @@ class LF24Operations:
                 "bind_device": "Manually bind a user-confirmed port after strict read-only validation.",
                 "unbind_device": "Remove a local binding; no stop command is sent.",
                 "get_status": "Read all six Blocks: stirrer target/actual RPM and all light register values.",
+                "get_version_info": "Read LF24 MCP software version and cached update-check status. No serial access; never auto-updates.",
                 "get_stirrer": "Read stirrer channels for one Block or all Blocks.",
                 "set_stirrer": "Set stirrer target RPM with numeric channel 1-4 or all, then read back target value.",
                 "get_lights": "Read four light registers per Block/slave.",
@@ -108,6 +111,7 @@ class LF24Operations:
             },
             "workflows": [
                 "read_journal(limit=20) to recover recent actual actions/notes after a context reset; append_journal_note(...) for your own observation or plan.",
+                "get_version_info() to check current_version, cached latest_version and update_available; an update notice is informational and must never interrupt hardware work.",
                 "scan_ports(probe=true) to find and auto-bind real LF24 devices.",
                 "get_status(device_id='LF24-COM3') for a read-only snapshot.",
                 "set_stirrer(device_id='LF24-COM3', block='1', channel=2, rpm=800).",
@@ -131,6 +135,13 @@ class LF24Operations:
                 "format": "append-only JSONL grouped by UTC date; read with read_journal",
                 "time_basis": "ts_utc UTC RFC3339; session_elapsed_ms/duration_ms from monotonic clock",
                 "limit": "Records MCP tool calls and agent notes only; not a certified ELN and cannot see changes made outside this MCP process.",
+            },
+            "version_info": {
+                "tool": "get_version_info",
+                "check_mode": "one non-blocking background GitHub Releases API check at server startup; timeout 2.5 s; failure silently unavailable",
+                "notice_policy": "at most one optional update notice per server session, only when a newer release is known and only on a successful tool response",
+                "automatic_update": False,
+                "note": "Version information is software-only; it never changes serial I/O, hardware targets, timings, or retry behavior.",
             },
             "safety": (
                 "Stirrer RPM and light brightness change physical motion/output immediately. Confirm targets with the user. "

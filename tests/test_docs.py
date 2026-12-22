@@ -60,5 +60,58 @@ class GetRpmDocumentationTests(unittest.TestCase):
             self.assertIn(phrase, content, phrase)
 
 
+class VersionDocumentationTests(unittest.TestCase):
+    def test_readme_and_install_describe_actual_uvx_distribution_and_latest_channel(self):
+        readme = text("README.md")
+        self.assertIn("未发布 npm 包", readme)
+        self.assertIn("当前版本：**v0.7.0**", readme)
+        self.assertIn("git+https://github.com/drkpython/lf24-mcp.git@main", readme)
+        self.assertIn("@v0.7.0", readme)
+        self.assertIn("更新与版本检查", readme)
+        self.assertNotIn("@v0.6.0", readme)
+
+        install = text("INSTALL.md")
+        self.assertIn("没有发布 npm 包", install)
+        self.assertIn("适用版本：**v0.7.0**", install)
+        self.assertIn("git+https://github.com/drkpython/lf24-mcp.git@main", install)
+        self.assertGreaterEqual(install.count("git+https://github.com/drkpython/lf24-mcp.git@main"), 5)
+        self.assertIn("git+https://github.com/drkpython/lf24-mcp.git@v0.7.0", install)
+        self.assertNotIn("git+https://github.com/drkpython/lf24-mcp.git@v0.6.0", install)
+        self.assertIn("## 更新与版本检查", install)
+        for phrase in ("每次启动解析最新", "锁定版本", "用途不同", "二选一"):
+            self.assertIn(phrase, install, phrase)
+
+    def test_no_npm_latest_command_is_advertised(self):
+        for name in ("README.md", "INSTALL.md", "HARDWARE.md", "CHANGELOG.md", "AGENT_WORKFLOW.md", "AGENTS.md"):
+            content = text(name)
+            self.assertNotIn("@" + "latest", content, name)
+            self.assertNotIn("np" + "x ", content, name)
+
+    def test_install_documents_nonblocking_check_timeout_and_no_auto_update(self):
+        install = text("INSTALL.md")
+        for phrase in (
+            "GitHub Releases API",
+            "2.5 秒",
+            "静默",
+            "不会阻塞",
+            "get_version_info()",
+            "update_available=true",
+            "至多提示一次",
+            "不会自动下载、安装、替换、重启",
+            "LF24_UPDATE_CHECK=0",
+            "LF24_UPDATE_ENDPOINT",
+            "当前运行版本是 **v0.7.0**",
+        ):
+            self.assertIn(phrase, install, phrase)
+
+    def test_agent_and_hardware_docs_describe_update_notice_as_informational(self):
+        workflow = text("AGENT_WORKFLOW.md")
+        hardware = text("HARDWARE.md")
+        for phrase in ("### I. 版本更新提示：只告知，不自动做任何事", "automatic_update", "不要自动下载、安装、替换、重启", "不会自动更新"):
+            self.assertIn(phrase, workflow, phrase)
+        for phrase in ("## 十、软件版本检查与更新提示（只提示，不自动更新）", "2.5s", "自动更新", "get_version_info", "LF24_UPDATE_CHECK=0", "没有 npm 包"):
+            self.assertIn(phrase, hardware, phrase)
+
+
 if __name__ == "__main__":
     unittest.main()

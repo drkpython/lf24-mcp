@@ -1,6 +1,6 @@
 # LF24 硬件模型、协议与工具约定
 
-LF24 MCP v0.6.0 的技术说明。MCP 初始化 `instructions`、工具描述、[AGENTS.md](AGENTS.md) 和本文使用同一套规则。协议依据设备工程师的 `serial_ctl.py`、`lf24_light.py` 与 [DominicQin/LF24-MCP](https://github.com/DominicQin/LF24-MCP) 最新版，以及设备负责人确认的量程与多设备绑定方案。
+LF24 MCP v0.7.0 的技术说明。MCP 初始化 `instructions`、工具描述、[AGENTS.md](AGENTS.md) 和本文使用同一套规则。协议依据设备工程师的 `serial_ctl.py`、`lf24_light.py` 与 [DominicQin/LF24-MCP](https://github.com/DominicQin/LF24-MCP) 最新版，以及设备负责人确认的量程与多设备绑定方案。
 
 把论文条件转成设备调用时，还必须遵守 [AGENT_WORKFLOW.md](AGENT_WORKFLOW.md)：区分可直接控制并回读的条件、只能近似的条件、以及接口未提供/未验证的条件；不能把机械条件或灯光寄存器设定称为论文完整复刻，也不能把人在回路执行称为无人自主闭环。
 
@@ -103,7 +103,7 @@ LF24 MCP v0.6.0 的技术说明。MCP 初始化 `instructions`、工具描述、
 
 相关读取/校验错误会带中性的 `hint`/`next_step` 字段（例如串板/非法响应/CRC 错误优先提示核对 GetRPM 与用户选择；完全无回包先提示连接、电源、端口、驱动、波特率或无线链路；磁搅目标暂时不符提示等待后只读复查），用于提醒下一步而不替代上面的完整规则。
 
-## 七、对外工具（v0.6.0，方案A）
+## 七、对外工具（v0.7.0，方案A）
 
 标准工具名向工程师习惯对齐，但**所有设备相关工具必须有 `device_id`**：
 
@@ -122,6 +122,7 @@ LF24 MCP v0.6.0 的技术说明。MCP 初始化 `instructions`、工具描述、
 | `apply_all(device_id,rpm,brightness)` | 先全磁搅确认，成功才全灯写入并回读；否则灯不碰 |
 | `read_journal(limit=20,before_event_id?,device_id?,include_results=true)` | 只读本地实验日志；最近事件按时间正序返回，支持向前翻页和按设备过滤 |
 | `append_journal_note(text,tags?,device_id?)` | 智能体写自由文本备注/计划/观察到日志；不访问硬件，不是设备验证结果 |
+| `get_version_info()` | 只读软件版本/缓存更新检查状态；不访问串口、不修改硬件、不下载或安装 |
 
 旧版兼容别名：`read_stirring`→`get_stirrer`，`read_lights`→`get_lights`；`set_stirring`仍只接受旧式硬件 `ch="0".."3"/"all"`并映射到公共 CH1..CH4；`set_block_light`仍是整板灯别名。新代码应使用标准名。
 
@@ -144,7 +145,7 @@ LF24 MCP v0.6.0 的技术说明。MCP 初始化 `instructions`、工具描述、
 ### 自动记录
 
 - 独立的本地日志模块 `journal.py`，目录默认 `<LF24_STATE_DIR>/journal`（默认 `~/.lf24-mcp/journal`），按 UTC 日期写 `YYYYMMDD.jsonl`，每行一个自包含 JSON 事件，追加写+`fsync`。写入用独立 FileLock 串行；读取也用同一锁取一致视图。
-- 除 `get_device_guide` 和日志工具自身外，所有通过 schema 校验的 MCP 工具调用都会记录。工具调用发生错误（如 `device_not_bound`）也会记录 `is_error=true` 与结果。无效 schema 请求不进入设备，也不记入实验日志。
+- 除 `get_device_guide`、`get_version_info` 和日志工具自身外，所有通过 schema 校验的 MCP 工具调用都会记录。工具调用发生错误（如 `device_not_bound`）也会记录 `is_error=true` 与结果。无效 schema 请求不进入设备，也不记入实验日志。
 - 写入类工具（`set_stirrer/set_stirring/set_lights/set_block_light/set_channel/apply_all`）先追加 `kind="tool_intent"` 再发硬件命令；命令返回后追加 `kind="tool_result"`，两者共用 `call_id`。若 intent 无法写入，服务器直接拒绝该写操作并返回 `journal_unavailable`（不会产生无记录的实际写入）。若结果事件写入失败，硬件结果仍按原样返回并在 payload 加 `journal_warning`，不篡改已确认的硬件状态。
 - 读/查询类调用没有 `tool_intent`，只记 `tool_result`。`read_journal` 不记录自身，避免读取噪声自增长。
 - 工具结果记录 `started_at_utc`、`finished_at_utc`、`duration_ms`、`session_elapsed_ms`、`session_id`、`call_id`、工具名、参数、`ok`/`is_error`/`status` 与完整 `result`。硬件操作结果还带更细的时间字段：磁搅 `sent_at_utc`、位置 `observed_at_utc`；灯光每个寄存器有 `attempted_at_utc`、`sent_at_utc`、`echo_at_utc`；回读块有 `observed_at_utc`。这些时间来自 MCP 主机墙钟，发送时间是在调用串口写函数前后采样的，不是硬件时间戳。
@@ -157,3 +158,12 @@ LF24 MCP v0.6.0 的技术说明。MCP 初始化 `instructions`、工具描述、
 - `append_journal_note(text, tags?, device_id?)`：智能体写自由文本备注/计划/观察，记 `kind="note"`，标记 `source="agent"`、`session_id`、时间。它**不访问串口/硬件**，不会改变设备状态，也不是设备验证结果；科研记录采用什么本子结构由智能体/科研人员决定，MCP 不强制格式。
 - 日志是真实 MCP 交互的只追加原始记录：包含工具参数、返回结构、失败/部分状态和实际回读时间，而不是模型事后回忆。它**不是认证 ELN/GLP 系统**，没有签名、审批、版本签章；看不到 MCP 之外（例如触摸中控/其他软件）对设备的状态改变；note 是智能体自述，普通工具结果也只是 MCP 当时的观测。科研人员若需要合规记录，应导出/使用自己的 ELN 流程。
 - 目前没有自动清理/轮转保留策略；日志文件按日期累积。需要长期留存的由使用者备份 `journal` 目录；涉及客户数据/实验隐私时按公司制度管理。
+
+## 十、软件版本检查与更新提示（只提示，不自动更新）
+
+- 分发方式：LF24 MCP 是 Python 包，通过 `uvx` 从 GitHub 仓库运行，并有 Release ZIP 离线包；**没有 npm 包**。`@main` 是 `uvx` 的最新发布跟踪渠道（每次启动解析远程 main），固定 tag 与离线包用于锁定版本/离线场景；两者用途不同、二选一。详见 `INSTALL.md` 的“更新与版本检查”。官网当前没有 MCP 安装页，不应编造 npm 安装命令。
+- 服务端启动时在守护线程中做一次轻量 GitHub Releases API（latest）检查，`timeout=2.5s`；不阻塞启动、不进入 USB 串口/工具调用路径、不触碰硬件。网络不可用、超时、限流、JSON/版本不合法均静默归为 `check_status="unavailable"`，不报错。
+- `get_version_info`（`[LOCAL INFO]`，只读、无串口、不写日志）返回 `current_version`、`latest_version`、`update_available`、`check_status`、`checked_at`、`update_message`、`check_timeout_s`、`automatic_update=false`。首次查询时检查可能仍 `pending`，稍后重读。
+- 仅当远端版本严格新于当前版本时才提示；提示在本次服务会话中**最多附加一次**到第一个成功的工具响应（非 error）：`update_available=true`、`latest_version`、`current_version`、`update_message`。没有更新/检查失败/已提示过之后不出现字段。提示文案：**“检测到 LF24 MCP 新版本 x.y.z，当前版本 v0.7.0。可重新运行安装指令更新，不影响当前实验。”**
+- **只提示**：不自动下载、安装、替换、重启或改配置；不中断/重试任何写入、回读或实验步骤；不影响 GetRPM 争用警示、确认流程、日志、水冷/功率/通道说明。要更新时，由用户在方便时重新运行最新安装指令并重启客户端。
+- `LF24_UPDATE_CHECK=0` 关闭启动检查（气隙/离线）；`LF24_UPDATE_ENDPOINT` 可指向兼容 GitHub Releases API JSON（含 `tag_name`）的镜像端点。二者仅影响版本元数据。

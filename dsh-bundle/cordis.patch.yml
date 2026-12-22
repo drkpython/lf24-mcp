@@ -7,6 +7,6 @@
         command: uvx
         args:
           - --from
-          - 'git+https://github.com/drkpython/lf24-mcp.git@v0.6.0'
+          - 'git+https://github.com/drkpython/lf24-mcp.git@main'
           - lf24-mcp
         failOnStartupError: true

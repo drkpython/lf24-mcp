@@ -1,6 +1,6 @@
 # LF24 MCP 安装指南
 
-适用版本：**v0.6.0**。MCP 服务名 `lf24`，程序 `lf24-mcp`。安装、自检和列举端口不会写仪器。把论文或实验目标转成工具调用前，先读 [AGENT_WORKFLOW.md](AGENT_WORKFLOW.md)：哪些能复刻、哪些只能近似、哪些接口没提供，以及必须人工确认和不能怎样宣称。用户用“第几排第几个眼/整个 Block”等口语时，按 [PHYSICAL_LAYOUT.md](PHYSICAL_LAYOUT.md) 的实体布局解析；第一排第五个眼是 Block3/CH1，不是 Block2/CH1。
+适用版本：**v0.7.0**。MCP 服务名 `lf24`，程序 `lf24-mcp`。安装、自检和列举端口不会写仪器。把论文或实验目标转成工具调用前，先读 [AGENT_WORKFLOW.md](AGENT_WORKFLOW.md)：哪些能复刻、哪些只能近似、哪些接口没提供，以及必须人工确认和不能怎样宣称。用户用“第几排第几个眼/整个 Block”等口语时，按 [PHYSICAL_LAYOUT.md](PHYSICAL_LAYOUT.md) 的实体布局解析；第一排第五个眼是 Block3/CH1，不是 Block2/CH1。
 
 > **现场必读（第一次写入前）：** LF24 主机盒触摸屏上位机的 **GetRPM** 开启时会持续轮询磁搅，与 MCP 争用通讯通道，且上位机优先级更高。MCP 无法检测或关闭它。看到串板、乱码、CRC 错误或只读到部分 Block，请先停止写入，核对触摸屏是否开着 GetRPM，并让用户决定保留哪个控制端；用户要让出给 MCP 时，先由用户暂停/关闭 GetRPM 及其他轮询程序，再只读复查。完整边界、排障表和恢复顺序见 [HARDWARE.md · GetRPM 通讯争用](HARDWARE.md#六触摸屏上位机-getrpm-与通讯争用现场必读)。
 
@@ -8,6 +8,7 @@
 
 - 一台已连接电脑的真实 LF24，Windows 已安装对应 CH340 驱动。多台仪器通过 USB HUB 接入时可以分别绑定。
 - 选用的本地智能体；终端方式还需要它自己的命令行程序和 [`uv`](https://docs.astral.sh/uv/getting-started/installation/)（提供 `uvx`）。首次联网下载依赖。
+- **分发方式：** LF24 MCP 是一个 Python 包，通过 `uvx` 从 GitHub 运行，另有 Release ZIP 离线包；**没有发布 npm 包**，请使用 `uvx`。本页默认命令使用 `git+…@main` 最新发布线；固定版本、离线安装和更新检查见下节。
 - **写入前必须先完成只读扫描识别。** `scan_ports` 扫描所有串口；CH340 厂商 ID 只是候选线索，不等于 LF24 身份，只有严格磁搅回包才会自动绑定。
 
 ## Codex
@@ -15,7 +16,7 @@
 终端运行：
 
 ```sh
-codex mcp add lf24 -- uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.6.0 lf24-mcp
+codex mcp add lf24 -- uvx --from git+https://github.com/drkpython/lf24-mcp.git@main lf24-mcp
 ```
 
 新开 Codex 会话，对智能体说：
@@ -29,7 +30,7 @@ codex mcp add lf24 -- uvx --from git+https://github.com/drkpython/lf24-mcp.git@v
 终端运行（保留 `"--"` 两侧双引号，PowerShell、CMD 和 bash 都使用这个写法）：
 
 ```sh
-claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.6.0 lf24-mcp
+claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://github.com/drkpython/lf24-mcp.git@main lf24-mcp
 ```
 
 新开会话，同样先用 `scan_ports` 扫描识别。`claude mcp get lf24` 可核对；未受信任目录可能显示尚未检查，以新会话的实际工具调用为准。
@@ -38,17 +39,17 @@ claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://g
 
 ### 对 Harness 说
 
-> 请把 LF24 MCP 安装到当前 DeepSeek Harness：读取 https://github.com/drkpython/lf24-mcp/blob/v0.6.0/INSTALL.md 的 DeepSeek Harness 步骤，保留已有插件和 MCP 配置，先做离线自检，再确认 lf24 工具可用。不要自动给任何串口发写指令；第一次硬件操作前先读 GetRPM 通讯争用警示，并让用户确认主机盒触摸屏 GetRPM 已暂停/关闭。
+> 请把 LF24 MCP 安装到当前 DeepSeek Harness：读取 https://github.com/drkpython/lf24-mcp/blob/main/INSTALL.md 的 DeepSeek Harness 步骤，保留已有插件和 MCP 配置，先做离线自检，再确认 lf24 工具可用。不要自动给任何串口发写指令；第一次硬件操作前先读 GetRPM 通讯争用警示，并让用户确认主机盒触摸屏 GetRPM 已暂停/关闭。
 
 ### 智能体安装步骤
 
-仓库为 DeepSeek Harness 准备了只做配置的 [dsh-bundle](dsh-bundle/README.md)：插入一个名为 `lf24` 的本地 stdio MCP 服务，以 `uvx` 启动固定版本 `lf24-mcp`。它没有后台程序、没有构建脚本、不自动设置串口。
+仓库为 DeepSeek Harness 准备了只做配置的 [dsh-bundle](dsh-bundle/README.md)：插入一个名为 `lf24` 的本地 stdio MCP 服务，以 `uvx` 从 `main` 最新发布线启动 `lf24-mcp`（需要锁定时可在 `cordis.patch.yml` 换成具体 tag）。它没有后台程序、没有构建脚本、不自动设置串口。
 
-1. 选择用户可长期保留的目录，把仓库 `v0.6.0` 标签克隆或解压到那里；不要覆盖已有项目。
+1. 选择用户可长期保留的目录，把仓库 `main` 克隆或解压 `v0.7.0` 发布包到那里；不要覆盖已有项目。手动安装的本地 bundle 文件不会自动刷新，但其中配置的 `uvx` 命令会在每次启动时从 `main` 取最新代码。
 2. 确认 `uvx` 可用，先运行离线协议自检：
 
    ```sh
-   uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.6.0 lf24-mcp --self-test
+   uvx --from git+https://github.com/drkpython/lf24-mcp.git@main lf24-mcp --self-test
    ```
 
    它只验证离线组帧、CRC、回包解析，**不打开真实串口，不是硬件验收**。安装完成后由用户触发 `scan_ports` 只读扫描。
@@ -65,7 +66,7 @@ claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://g
 | 名称 | `lf24` |
 | 传输 | `stdio` |
 | 命令 | `uvx` |
-| 参数（依次） | `--from`、`git+https://github.com/drkpython/lf24-mcp.git@v0.6.0`、`lf24-mcp` |
+| 参数（依次） | `--from`、`git+https://github.com/drkpython/lf24-mcp.git@main`、`lf24-mcp` |
 
 旧式直接声明 `@deepseek-ai/dsh-mcp-client` 的等价片段：
 
@@ -78,7 +79,7 @@ claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://g
     command: uvx
     args:
       - --from
-      - git+https://github.com/drkpython/lf24-mcp.git@v0.6.0
+      - git+https://github.com/drkpython/lf24-mcp.git@main
       - lf24-mcp
     failOnStartupError: true
 ```
@@ -88,10 +89,10 @@ claude mcp add --transport stdio --scope user lf24 "--" uvx --from git+https://g
 先运行离线自检：
 
 ```sh
-uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.6.0 lf24-mcp --self-test
+uvx --from git+https://github.com/drkpython/lf24-mcp.git@main lf24-mcp --self-test
 ```
 
-按客户端文档添加本地 stdio 服务：名称 `lf24`，命令 `uvx`，参数依次为 `--from`、`git+https://github.com/drkpython/lf24-mcp.git@v0.6.0`、`lf24-mcp`。以下 `mcpServers` JSON 只是一种常见格式，不适用于所有客户端，也不要整段覆盖已有服务器：
+按客户端文档添加本地 stdio 服务：名称 `lf24`，命令 `uvx`，参数依次为 `--from`、`git+https://github.com/drkpython/lf24-mcp.git@main`、`lf24-mcp`。以下 `mcpServers` JSON 只是一种常见格式，不适用于所有客户端，也不要整段覆盖已有服务器：
 
 ```json
 {
@@ -100,7 +101,7 @@ uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.6.0 lf24-mcp --self-
       "command": "uvx",
       "args": [
         "--from",
-        "git+https://github.com/drkpython/lf24-mcp.git@v0.6.0",
+        "git+https://github.com/drkpython/lf24-mcp.git@main",
         "lf24-mcp"
       ]
     }
@@ -110,10 +111,38 @@ uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.6.0 lf24-mcp --self-
 
 ## 没有 uvx：下载 ZIP 本地安装
 
-1. 从 [v0.6.0 Release](https://github.com/drkpython/lf24-mcp/releases/tag/v0.6.0) 下载 `lf24-mcp-v0.6.0.zip`，完整解压到固定的新目录。需要 Python 3.10+（含 venv、pip）或 uv。
+1. 从 [最新 Release](https://github.com/drkpython/lf24-mcp/releases/latest) 下载 `lf24-mcp-v0.7.0.zip`，完整解压到固定的新目录。需要 Python 3.10+（含 venv、pip）或 uv。
 2. Windows 双击 `connect.cmd`，macOS/Linux 在目录中运行 `sh connect.sh`。菜单 1 注册 Codex，2 注册 Claude Code，4 显示 DeepSeek Harness 配置，6 只做安装与离线协议自检。
 3. 也可在安装目录运行 `python connect.py codex|claude|deepseek|generic|test`。安装器先构建 `.venv` 并运行离线自检；不会打开串口或写仪器。
 4. DeepSeek Harness 的配置包安装或手动设置见上一节。
+
+## 更新与版本检查
+
+### 实际分发方式与“下次启动取最新”
+
+本项目不是 npm 分发包，**未发布 npm 包**；实际安装入口是 `uvx --from git+https://github.com/drkpython/lf24-mcp.git@main lf24-mcp`（README、Codex、Claude Code、DeepSeek Harness、通用 JSON 均已统一使用它，当前版本 v0.7.0）。
+
+- **默认最新渠道 `@main`——每次启动解析最新**：本仓库以 `main` 为发布主线。`uvx --from …@main` 会在每次 MCP 重启时向远程解析 `main` 的最新提交；有新发布时，新进程会运行最新版本，而不是一直使用旧缓存。这是本项目的“下次启动取最新”方案；`uvx` 没有 npm 式的最新版本后缀。
+- **`@main` 需要启动时能访问 GitHub**。它不锁定版本，不适合离线/气隙环境、实验关键现场或需要严格复现的场景。
+- **可复现渠道：固定 tag `@v0.7.0`——锁定版本**：把命令中的 `@main` 换成 `@v0.7.0`，例如：
+
+  ```sh
+  uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.7.0 lf24-mcp --self-test
+  ```
+
+  固定 tag 不会随重启变化，适合复现实验；它能正常启动时不需要访问 GitHub 解析最新版本，但服务端仍会提示有新版本。**`@main`（每次启动取最新）与固定 tag（锁定 v0.7.0）用途不同，二选一，不要在同一条安装命令或同一份长期配置里混用。** Release ZIP 也是锁定版本的离线选项。
+- 不需要给常驻命令加 `--refresh`：它会强制刷新所有依赖，网络不可用时可能导致服务无法启动。日常使用保持 `@main` 或固定 tag 即可。
+- 手动克隆 `dsh-bundle` 时，本地 bundle 文件不会自动刷新；但其中配置的 `uvx` 参数指向 `@main`，因此 MCP 服务每次启动仍会取最新代码。需要锁定 bundle 自身版本时，把 `cordis.patch.yml` 的 `@main` 改为对应 tag。
+
+### 服务端启动检查（只提示，不自动替换）
+
+- 服务端在**启动时**启动一个守护线程，向 GitHub Releases API（`releases/latest`）做一次版本查询；单次网络超时为 **2.5 秒**。检查在后台执行、不等待网络完成，不会阻塞启动或工具调用。网络失败、GitHub 限流、超时、返回结构异常都会静默归为 `check_status="unavailable"`，不影响启动、工具调用或 USB 串口通讯。
+- 版本比较语义为 `x.y.z`（允许 `v` 前缀/预发布后缀）；只有远端 latest 严格更新才提示。当前运行版本是 **v0.7.0**。
+- 只读工具 `get_version_info()`（`[LOCAL INFO]`，不访问串口）返回：`current_version`、`latest_version`、`update_available`、`check_status`（`pending` / `up_to_date` / `update_available` / `unavailable` / `disabled`）、`checked_at`、`update_message`、`check_timeout_s`、`automatic_update=false`。它不会等待网络完成；第一次调用时可能仍是 `pending`，稍后重读即可。
+- 当新版本已知时，本次 MCP 服务会话中**第一次成功的工具响应**会附带可选字段：`update_available=true`、`latest_version`、`current_version`、`update_message`，每个进程/会话**至多提示一次**，不会每次调用刷屏。没有更新或检查失败时不会附加任何提示字段。
+- 提示文案固定为：**“检测到 LF24 MCP 新版本 x.y.z，当前版本 v0.7.0。可重新运行安装指令更新，不影响当前实验。”**
+- **只提示**：不会自动下载、安装、替换、重启或修改任何配置；不会中断/重试写入、回读或实验步骤，也不影响 GetRPM 争用警示、写入前确认、回读确认和日志逻辑。要更新时，在方便时重新运行最新安装命令并重启 MCP 客户端即可；当前运行中的服务不会被替换。
+- 可选环境变量：`LF24_UPDATE_CHECK=0` 完全关闭启动检查（气隙/离线环境推荐，此时 `check_status="disabled"`）；`LF24_UPDATE_ENDPOINT` 可指向兼容 GitHub Releases API JSON（含 `tag_name`）的内部镜像端点。未设置时默认使用官方 GitHub API。两个变量只影响版本元数据，不涉及串口/硬件。
 
 ## 首次硬件验收（只读开始）
 
@@ -127,6 +156,8 @@ uvx --from git+https://github.com/drkpython/lf24-mcp.git@v0.6.0 lf24-mcp --self-
    | `LF24_ASCII_TIMEOUT` / `LF24_MODBUS_TIMEOUT` | 1.5 / 0.8 | 秒 |
    | `LF24_READBACK_DELAY` | 0.25 | 秒 |
    | `LF24_STATE_DIR` | `~/.lf24-mcp` | 绑定、串口锁、实验日志（`journal/`）目录 |
+   | `LF24_UPDATE_CHECK` | 1 | `0` 关闭启动时的 GitHub 版本检查（无网络/离线） |
+   | `LF24_UPDATE_ENDPOINT` | GitHub latest API | 可选：兼容 Releases API JSON 的镜像地址 |
 
    终端方式需要调整时，通过客户端支持的 `env` 配置传入环境变量；各客户端语法不同，以官方文档为准。
 5. 用户明确同意后才开始写入。磁搅用 `set_stirrer(device_id, block, channel=1..4或all, rpm)`，检查 `status="target_verified"`。灯光用 `get_lights(device_id, slave=1..6或all)` 读；`set_lights(device_id, slave, channel="CH1".."CH4"或"all", value)` 写，成功必须 `status="register_values_verified"` 且 `optical_output_verified=false`。`set_channel(device_id, block, channel=1..4, rpm, brightness)` 先磁搅回读确认，成功后才写同编号灯；`apply_all(device_id, rpm, brightness)` 先全磁搅确认再全灯。后一步失败不回滚前一步，整体 `isError=true`。任何 `isError=true` 都不能算成功。
