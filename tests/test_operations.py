@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from lf24_mcp.errors import (
+    ChecksumError,
     DeviceOfflineError,
     FrameError,
     InvalidRequestError,
@@ -12,6 +13,7 @@ from lf24_mcp.errors import (
     ResponseTimeoutError,
     TransportError,
 )
+from lf24_mcp.hints import GETRPM_USER_MESSAGE
 from lf24_mcp.operations import LF24Operations
 from lf24_mcp.protocol import BLOCKS, STIR_CHANNELS, build_modbus_write_register
 from lf24_mcp.settings import Settings
@@ -445,7 +447,72 @@ class OperationsTests(unittest.TestCase):
         self.assertIn("does not read papers", payload["planning_boundary"])
         self.assertIn("read_journal", payload["tools"])
         self.assertIn("journal", payload)
+        contention = payload["getrpm_contention"]
+        self.assertEqual(contention["user_message"], GETRPM_USER_MESSAGE)
+        self.assertIn("GetRPM", contention["mechanism"])
+        self.assertIn("不能锁定、抢占、检测、关闭或修改", contention["mcp_cannot"])
+        self.assertIn("GetRPM 现在是否开启", contention["ask_user"])
+        self.assertIn("只读完整复查", " ".join(contention["recovery_order"]))
+        self.assertIn("不能仅凭这些现象 100% 确诊", contention["troubleshooting"][0]["first_check"])
+        self.assertIn("不要一律归因于 GetRPM", contention["troubleshooting"][1]["first_check"])
+        self.assertIn("PID", contention["troubleshooting"][2]["first_check"])
         self.assertEqual(self.manager.opened, 0)
+
+    def test_partial_read_corruption_hint_mentions_getrpm_user_choice_and_no_retry(self):
+        self.bus.wrong_board_block = "2"
+        payload, error = self.ops.get_stirrer("LF24-1", "all")
+        self.assertTrue(error)
+        self.assertEqual(payload["status"], "partial")
+        self.assertIn("GetRPM", payload["hint"])
+        self.assertIn("用户", payload["hint"])
+        self.assertIn("不要自动重发写入", payload["next_step"])
+        self.assertIn("GetRPM", payload["errors"][0]["hint"])
+        self.assertEqual(payload["errors"][0]["error_code"], "invalid_response")
+
+    def test_no_bytes_timeout_hint_checks_connection_before_getrpm(self):
+        self.bus.fail_read_block = "1"
+        payload, error = self.ops.get_stirrer("LF24-1", "1")
+        self.assertTrue(error)
+        self.assertEqual(payload["status"], "failed")
+        self.assertIn("连接、电源、端口、驱动、波特率和无线链路", payload["hint"])
+        self.assertIn("不能仅凭无回包认定为 GetRPM 占用", payload["hint"])
+        self.assertNotIn("回包有串板、乱码", payload["hint"])
+
+    def test_target_mismatch_hint_separates_readback_delay_from_contention(self):
+        self.bus.read_target = 0
+        payload, error = self.ops.set_stirrer("LF24-1", "1", "all", 1500)
+        self.assertTrue(error)
+        self.assertEqual(payload["status"], "target_mismatch")
+        self.assertIn("回读延迟或 PID", payload["hint"])
+        self.assertIn("不等同于串口争用", payload["hint"])
+        self.assertIn("get_stirrer", payload["next_step"])
+        self.assertEqual(len(self.bus.sent), 1)
+
+    def test_unverified_stirrer_readback_with_corruption_exposes_getrpm_hint_and_no_retry(self):
+        self.bus.wrong_board_block = "1"
+        payload, error = self.ops.set_stirrer("LF24-1", "1", 1, 1500)
+        self.assertTrue(error)
+        self.assertEqual(payload["status"], "sent_unverified")
+        self.assertEqual(len(self.bus.sent), 1)
+        self.assertIn("GetRPM", payload["hint"])
+        self.assertIn("不要自动重发写入", payload["hint"])
+        self.assertEqual(payload["errors"][0]["error_code"], "invalid_response")
+
+    def test_mixed_get_status_exposes_contention_hint_at_top_level(self):
+        self.bus.wrong_board_block = "3"
+        payload, error = self.ops.get_status("LF24-1")
+        self.assertTrue(error)
+        self.assertEqual(payload["status"], "partial")
+        self.assertIn("GetRPM", payload["hint"])
+        self.assertIn("决定保留哪个控制端", payload["hint"])
+        self.assertTrue(payload["stirrer"]["errors"])
+        self.assertTrue(payload["lights"]["ok"])
+
+    def test_checksum_error_dict_includes_hint_and_next_step(self):
+        payload = ChecksumError("Modbus CRC 不正确", expected_hex="AA", received_hex="BB").as_dict()
+        self.assertEqual(payload["error_code"], "checksum_mismatch")
+        self.assertIn("GetRPM", payload["hint"])
+        self.assertIn("先停止写入", payload["next_step"])
 
 
 if __name__ == "__main__":

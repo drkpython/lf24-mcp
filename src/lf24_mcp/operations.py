@@ -13,6 +13,15 @@ from .errors import (
     ModbusExceptionError,
     TransportError,
 )
+from .hints import (
+    LIGHT_READBACK_MISMATCH_HINT,
+    LIGHT_READBACK_MISMATCH_NEXT_STEP,
+    TARGET_MISMATCH_HINT,
+    TARGET_MISMATCH_NEXT_STEP,
+    contention_guide,
+    error_hint_fields,
+    errors_hint_fields,
+)
 from .journal import utc_iso, utc_now_ns
 from .protocol import (
     BLOCKS,
@@ -28,11 +37,14 @@ LIGHT_CHANNELS = ("CH1", "CH2", "CH3", "CH4")
 
 def _error_details(exc):
     details = {key: value for key, value in getattr(exc, "details", {}).items() if key != "status"}
-    return {
+    result = {
         "error_code": getattr(exc, "code", type(exc).__name__),
         "error": str(exc),
         **details,
     }
+    for key, value in error_hint_fields(exc).items():
+        result.setdefault(key, value)
+    return result
 
 
 def _external_positions(raw_positions):
@@ -113,6 +125,7 @@ class LF24Operations:
                 "Use one order everywhere: stirrers set and confirmed first, then lights set and confirmed; there is no special lights-off-first ordering rule."
             ),
             "workflow_reference": "AGENT_WORKFLOW.md",
+            "getrpm_contention": contention_guide(),
             "journal": {
                 "directory": str(self.settings.state_dir / "journal"),
                 "format": "append-only JSONL grouped by UTC date; read with read_journal",
@@ -123,6 +136,7 @@ class LF24Operations:
                 "Stirrer RPM and light brightness change physical motion/output immediately. Confirm targets with the user. "
                 "Never auto-retry a write with unknown outcome. A register readback is not a photometric measurement. "
                 "External cooling is outside MCP; never claim thermal safety from a register readback. "
+                "Touchscreen GetRPM may poll the same serial link; follow getrpm_contention before interpreting read anomalies or writing. "
                 "Unbind, close and uninstall do not stop the instrument."
             ),
         }
@@ -214,6 +228,7 @@ class LF24Operations:
                 "status": "partial" if positions else "failed",
                 "readback_complete": False,
                 "errors": errors,
+                **errors_hint_fields(errors, partial_read=bool(positions)),
             })
             return base, True
         return {**base, "ok": True, "status": "read_ok", "readback_complete": True}, False
@@ -266,6 +281,7 @@ class LF24Operations:
                     "error_code": exc.code,
                     "error": str(exc),
                     "note": "串口写入异常。结果未知时不要自动重发写命令；先重新读取设备状态。",
+                    **error_hint_fields(exc),
                 }, True
 
             base["command_sent"] = True
@@ -301,11 +317,17 @@ class LF24Operations:
                 "status": "target_mismatch",
                 "note": "设备目标值与请求不一致；不要假定设置成功，不要自动重发，先读取并检查设备状态。",
             })
+            if errors:
+                base.update(errors_hint_fields(errors, partial_read=bool(targeted)))
+            else:
+                base.update({"hint": TARGET_MISMATCH_HINT, "next_step": TARGET_MISMATCH_NEXT_STEP})
             return base, True
+        hint_fields = errors_hint_fields(errors, partial_read=bool(targeted))
         base.update({
             "ok": False,
             "status": "sent_unverified",
             "note": "命令已写出，但目标回读不完整或失败，目标值尚未确认。停止后续依赖步骤，可用 get_stirrer 重试读取（只读）。",
+            **hint_fields,
         })
         return base, True
 
@@ -360,6 +382,7 @@ class LF24Operations:
                 "status": "partial" if readings else "failed",
                 "readback_complete": False,
                 "errors": errors,
+                **errors_hint_fields(errors, partial_read=bool(readings)),
             })
             return payload, True
         return {**payload, "ok": True, "status": "read_ok", "readback_complete": True, "errors": []}, False
@@ -458,6 +481,7 @@ class LF24Operations:
                         "写入没有全部得到有效回显，已停止后续寄存器写入。"
                         "结果未知时不要自动重发，先检查设备；回显不等于实际光输出。"
                     ),
+                    **error_hint_fields(failure),
                 })
                 return payload, True
 
@@ -475,6 +499,7 @@ class LF24Operations:
         payload["readback"] = readings
         if readback_errors:
             payload["readback_errors"] = readback_errors
+            payload.update(errors_hint_fields(readback_errors, partial_read=bool(readings)))
         if mismatches:
             payload["readback_mismatches"] = mismatches
         verified = (
@@ -497,6 +522,11 @@ class LF24Operations:
                 "status": "readback_mismatch",
                 "note": "写入回显成功，但 Modbus 0x03 回读与设定值不一致；不要假定灯光已按要求生效。",
             })
+            if not readback_errors:
+                payload.update({
+                    "hint": LIGHT_READBACK_MISMATCH_HINT,
+                    "next_step": LIGHT_READBACK_MISMATCH_NEXT_STEP,
+                })
             return payload, True
         payload.update({
             "ok": False,
@@ -522,7 +552,7 @@ class LF24Operations:
             parts["lights"] = {"ok": False, **exc.as_dict()}
             light_error = True
         ok = not stir_error and not light_error
-        return {
+        result = {
             "ok": ok,
             "simulation": False,
             "hardware_access": True,
@@ -530,7 +560,15 @@ class LF24Operations:
             "status": "read_ok" if ok else ("partial" if ok is False and (not stir_error or not light_error) else "failed"),
             "stirrer": parts["stirrer"],
             "lights": parts["lights"],
-        }, not ok
+        }
+        if not ok:
+            for part in (parts["stirrer"], parts["lights"]):
+                if part.get("hint"):
+                    result["hint"] = part["hint"]
+                    if part.get("next_step"):
+                        result["next_step"] = part["next_step"]
+                    break
+        return result, not ok
 
     @staticmethod
     def _validate_brightness(value, settings):
@@ -549,6 +587,11 @@ class LF24Operations:
         build_stir_set_frame(str(block), str(channel - 1), rpm, max_rpm=self.settings.max_rpm, min_running_rpm=self.settings.min_running_rpm)
         stir, stir_error = self.set_stirrer(device_id, str(block), channel, rpm)
         if stir_error:
+            hint_fields = {}
+            if stir.get("hint"):
+                hint_fields["hint"] = stir["hint"]
+            if stir.get("next_step"):
+                hint_fields["next_step"] = stir["next_step"]
             return {
                 "ok": False,
                 "status": "stirrer_not_verified",
@@ -559,6 +602,7 @@ class LF24Operations:
                 "lights": None,
                 "light_attempted": False,
                 "note": "磁搅目标未确认，未写入灯光。不要假定任何一步成功；按磁搅结果处理。",
+                **hint_fields,
             }, True
         try:
             light, light_error = self.set_lights(device_id, str(block), f"CH{channel}", brightness)
@@ -579,6 +623,10 @@ class LF24Operations:
                 "磁搅已设定并确认，但随后灯光写入或回读未确认；磁搅状态不会回滚。"
             ),
         }
+        if light_error and light.get("hint"):
+            payload["hint"] = light["hint"]
+            if light.get("next_step"):
+                payload["next_step"] = light["next_step"]
         return payload, light_error
 
     def apply_all(self, device_id, rpm, brightness):
@@ -586,6 +634,11 @@ class LF24Operations:
         build_stir_set_frame("all", "all", rpm, max_rpm=self.settings.max_rpm, min_running_rpm=self.settings.min_running_rpm)
         stir, stir_error = self.set_stirrer(device_id, "all", "all", rpm)
         if stir_error:
+            hint_fields = {}
+            if stir.get("hint"):
+                hint_fields["hint"] = stir["hint"]
+            if stir.get("next_step"):
+                hint_fields["next_step"] = stir["next_step"]
             return {
                 "ok": False,
                 "status": "stirrers_not_verified",
@@ -594,6 +647,7 @@ class LF24Operations:
                 "lights": None,
                 "light_attempted": False,
                 "note": "磁搅目标未全部确认，未写入任何灯光。不要把整机任务当作成功。",
+                **hint_fields,
             }, True
         try:
             light, light_error = self.set_lights(device_id, "all", "all", brightness)
@@ -612,4 +666,8 @@ class LF24Operations:
                 "全部磁搅已设定并确认，但灯光写入或回读未确认；磁搅状态不会回滚。"
             ),
         }
+        if light_error and light.get("hint"):
+            payload["hint"] = light["hint"]
+            if light.get("next_step"):
+                payload["next_step"] = light["next_step"]
         return payload, light_error

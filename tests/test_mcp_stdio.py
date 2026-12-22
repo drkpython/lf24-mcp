@@ -8,6 +8,8 @@ import unittest
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from lf24_mcp.hints import GETRPM_USER_MESSAGE
+
 
 class HardwareMcpStdioTests(unittest.TestCase):
     def run_session(self, check):
@@ -29,9 +31,9 @@ class HardwareMcpStdioTests(unittest.TestCase):
     def test_handshake_tools_and_llm_instructions(self):
         async def check(session, init, tmp):
             self.assertEqual(init.serverInfo.name, "lf24-mcp")
-            self.assertEqual(init.serverInfo.version, "0.5.0")
+            self.assertEqual(init.serverInfo.version, "0.6.0")
             instructions = init.instructions or ""
-            for phrase in ("REAL parallel photochemical reactor", "CH1..CH4", "200..3000", "CRLF", "SET has no ACK", "scan_ports", "LF24-COM3", "Modbus function 0x03", "register_values_verified", "200 ms", "PLANNING AND CLAIM BOUNDARY", "NOT full literature replication", "stirrers set and confirmed first, then lights set and confirmed", "external chiller", "electrical power only", "JOURNAL: For actual lab records", "read_journal", "append_journal_note"):
+            for phrase in ("REAL parallel photochemical reactor", "CH1..CH4", "200..3000", "CRLF", "SET has no ACK", "scan_ports", "LF24-COM3", "Modbus function 0x03", "register_values_verified", "200 ms", "PLANNING AND CLAIM BOUNDARY", "NOT full literature replication", "stirrers set and confirmed first, then lights set and confirmed", "external chiller", "electrical power only", "JOURNAL: For actual lab records", "read_journal", "append_journal_note", "MORE THAN ONE MASTER / GETRPM CONTENTION", "GetRPM", "read-only recheck", "never auto-resend SET"):
                 self.assertIn(phrase, instructions)
             listing = await session.list_tools()
             names = {t.name for t in listing.tools}
@@ -135,6 +137,12 @@ class HardwareMcpStdioTests(unittest.TestCase):
             self.assertIn("there is no special lights-off-first ordering rule", payload["planning_boundary"])
             self.assertIn("external chiller", payload["planning_boundary"])
             self.assertIn("electrical-drive/raw-setting fraction", payload["ranges"]["light_raw"])
+            contention = payload["getrpm_contention"]
+            self.assertEqual(contention["user_message"], GETRPM_USER_MESSAGE)
+            self.assertIn("GetRPM", contention["mechanism"])
+            self.assertIn("不能锁定、抢占、检测、关闭或修改", contention["mcp_cannot"])
+            self.assertIn("GetRPM 现在是否开启", contention["ask_user"])
+            self.assertTrue(any("只读完整复查" in step for step in contention["recovery_order"]))
 
         self.run_session(check)
 

@@ -4,6 +4,8 @@ Each error has a stable code so agents can tell a rejected request from an
 unknown device state without parsing Chinese error prose.
 """
 
+from .hints import error_hint_fields
+
 
 class LF24Error(Exception):
     code = "lf24_error"
@@ -14,7 +16,10 @@ class LF24Error(Exception):
         self.details = details
 
     def as_dict(self):
-        return {"status": "error", "error_code": self.code, "error": self.message, **self.details}
+        payload = {"status": "error", "error_code": self.code, "error": self.message, **self.details}
+        for key, value in error_hint_fields(self).items():
+            payload.setdefault(key, value)
+        return payload
 
 
 class InvalidRequestError(LF24Error):

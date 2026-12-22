@@ -4,6 +4,8 @@ This guide is for an LLM/agent that intends to turn a paper or an experimental g
 
 For colloquial positions (“第一排第五个眼”, “整个 Block”, “左边那排”), first apply the user-confirmed physical layout in [PHYSICAL_LAYOUT.md](PHYSICAL_LAYOUT.md). Match the physical eye row and column to an exact `Block + CH`, distinguish a single eye from a whole Block/row/machine, and echo both descriptions before writing. Do not infer a row/column arrangement from Block numbers alone and never invent CH5.
 
+> **现场口诀——先停、先问、先让用户选：** 遇到串板、乱码、CRC 错误或部分读数时，先说明这可能是同一通讯链路还有其他轮询者，首要怀疑 LF24 主机盒触摸屏上位机的 **GetRPM**；先问用户它是否开启，不要先认定硬件坏了。用户没有明确同意停用 GetRPM 时，不要用 MCP 写入与其竞争；用户同意交给 MCP 时，由用户先暂停/关闭 GetRPM 及其他串口轮询程序，再做只读完整复查。MCP 不自动操作触摸屏、不重置驱动、不自动重发写入。详见 H 节和 [HARDWARE.md](HARDWARE.md) 的现场必读。
+
 ## 1. Who does what
 
 **Implemented and enforced by the LF24 MCP server**
@@ -104,6 +106,17 @@ Do not start the reaction from a general "reproduce this paper" instruction if t
 - Use `append_journal_note(text, tags?, device_id?)` for your own free-text observations, plans, citations, assumptions, sample labels, or conclusions. It never touches hardware. Clearly distinguish your note from a tool-observed fact.
 - Time: quote `ts_utc` in UTC (or convert for display with an explicit zone); use `duration_ms`/`session_elapsed_ms` for elapsed intervals, not subtraction of wall-clock strings. For sequential `set_lights`/`apply_all`, cite the per-write `sent_at_utc`/`echo_at_utc`/`observed_at_utc` fields if you need to explain staggered actuator start times. Do not claim simultaneous starts if the timestamps show a stagger.
 - The journal sees only this MCP process's calls and notes. It is not a certified ELN/GLP record and cannot observe changes made by an on-device HMI, another program, or the physical world. Notes are self-declared, not verified. A researcher-facing record should state its source (MCP event, agent note, or external measurement).
+
+### H. 触摸屏 GetRPM / 串口争用：先停、先问、先让用户选
+
+- **看到串板、非 ASCII/乱码、CRC/校验错误、缺帧/部分 Block 读取失败，或同一 `get_status` 有的 Block 正常、有的失败：** 先向用户说明这可能是同一通讯链路上还有其他轮询者，首要怀疑 LF24 主机盒触摸屏上位机的 **GetRPM**。不要先认定仪器/线缆/MCP 损坏，也不要把乱码当 100% 确诊（连接、干扰、端口/驱动、波特率、无线/LoRa 也可能造成）。
+- **完全无回包：** 先请用户检查连接、电源、端口/驱动、波特率和 LoRa/无线链路，不要一律归因于 GetRPM。
+- **先停写、先问用户：** 询问触摸屏 GetRPM 是否开启，以及用户要保留上位机 GetRPM 还是暂时把控制交给 MCP。用户没有明确同意暂停/关闭 GetRPM 前，**不要以 MCP 写入与其竞争**；用户要保留 GetRPM 时，只说明 MCP 不能与其并发控制。
+- **用户同意交给 MCP：** 请用户自己暂停/关闭 GetRPM 以及触摸中控、串口调试助手等其他轮询程序；然后才能用 `get_status`/`get_stirrer`/`get_lights` 做只读完整复查。MCP 不需要、也不可自动操作触摸屏、改设置、禁用 DSH 插件、重置串口驱动、拔插设备或反复重试来抢通道。
+- **只有干净、完整、合法的回读才继续：** 区分已完成/部分完成/结果未知；未确认的回读或写入不得报成功。遇到写入结果未知：**禁止自动重发 SET**，不能宣称全机关停成功。
+- **没有已验证的全局急停：** 串口重置、关闭软件、卸载或禁用插件都不会代替停机；`rpm=0` 只是对指定磁搅通道的正常写入，需回读确认。
+- **瞬时目标回读不一致且回包合法**（没有串板/乱码/CRC 错误）：可能是回读延迟或 PID 调节，不是串口占用乱码。等待后用 `get_stirrer` 只读复查；不要盲目重发 SET，也不要改 PID、超时或重试策略。
+- 机器的错误结果带 `hint`/`next_step`，`get_device_guide().getrpm_contention` 和 [HARDWARE.md](HARDWARE.md) 的“现场必读”有完整用户话术、排障表和恢复顺序。不得把这页内容解释为“MCP 能检测/关闭 GetRPM”。
 
 ## 3. Reporting boundary: what you may say
 
