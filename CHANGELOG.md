@@ -8,8 +8,8 @@
 - **服务端检查**：新增 `version_check.py`。`configure()` 启动一个守护线程，向 GitHub Releases API `/repos/drkpython/lf24-mcp/releases/latest` 发一次 GET，短超时 **2.5 秒**；网络失败、超时、限流、异常 JSON、非法 tag 全部静默为 `unavailable`，不阻塞启动或任何工具调用。只比较 `x.y.z`（兼容 v 前缀/预发布），只有严格更新才提示。
 - **只读状态**：新增 `get_version_info`（`[LOCAL INFO]`，不访问串口/不写日志/不改硬件），返回 current/latest/update_available/check_status/checked_at/update_message/check_timeout_s/automatic_update=false；检查仍在进行时显示 `pending`，不等待网络。
 - **不刷屏提示**：新版本已知时，本次服务会话的第一个成功工具响应附带一次 `update_available`、`latest_version`、`current_version`、`update_message`；之后不再出现。无更新或失败时不加字段。文案：“检测到 LF24 MCP 新版本 x.y.z，当前版本 v0.7.0。可重新运行安装指令更新，不影响当前实验。”
-- **绝不自动更新**：不下载、不安装、不替换、不重启、不改配置；不打断正在写入或实验，不重试写入、不改回读确认/GetRPM 警示/冷却/功率/通道说明。禁用开关 `LF24_UPDATE_CHECK=0`；内部镜像/测试可用 `LF24_UPDATE_ENDPOINT` 覆盖为兼容 Releases API JSON 的端点。
-- 版本常量统一到 `version_check.CURRENT_VERSION`（`__init__.__version__`、MCP `serverInfo.version`、文档与安装入口统一为 v0.7.0）；`dsh-bundle` 启动参数改为 `@main`，包版本 0.7.0。新增离线单元/MCP 集成/文档测试；未操作真实仪器。官网当前没有 MCP 安装页面，本次无法修改官网，完整安装文案见 README/INSTALL。
+- **绝不自动更新**：不下载、不安装、不替换、不重启、不改配置；不打断正在写入或实验，不重试写入、不改回读确认/GetRPM 警示/冷却/功率/通道说明。禁用开关 `LF24_UPDATE_CHECK=0`；如需使用自建镜像或测试端点，可用 `LF24_UPDATE_ENDPOINT` 覆盖为兼容 Releases API JSON 的端点。
+- 版本常量统一到 `version_check.CURRENT_VERSION`（`__init__.__version__`、MCP `serverInfo.version`、文档与安装入口统一为 v0.7.0）；`dsh-bundle` 启动参数改为 `@main`，包版本 0.7.0。新增离线单元/MCP 集成/文档测试；未操作真实仪器。官网安装文案见 README/INSTALL。
 
 ## v0.6.0
 
@@ -23,32 +23,32 @@
 
 ## v0.5.0
 
-新增可供智能体与科研人员读取的本地实验日志；按工程师最新说明撤回不实的“复位清零”文档内容。
+新增可供智能体与科研人员读取的本地实验日志；更正此前关于“复位清零”的不准确说明。
 
 - **实验日志 Journal**：MCP 自动把所有经 schema 校验的工具调用追加写入 `<LF24_STATE_DIR>/journal/YYYYMMDD.jsonl`（默认 `~/.lf24-mcp/journal/`）。每行一个自包含 JSON，`fsync` 落盘、FileLock 串行；包含工具名/参数/结果/isError/status、UTC 时间戳、会话经过时间、调用耗时，以及发送/回显/回读时间。
 - **写入先记意图**：所有实际改硬件输出的写工具先追加 `tool_intent`，执行后追加 `tool_result`，共享 `call_id`；intent 写不进日志就不会执行写操作（`journal_unavailable`）。若操作后结果日志写入失败，保留真实硬件结果并在返回中加 `journal_warning`，不会谎称日志已完整。
 - **读取/自由记录**：新增 `read_journal(limit, before_event_id, device_id, include_results)`，按追加顺序返回最近事件并支持向前翻页；新增 `append_journal_note(text, tags, device_id)` 让智能体自由记录计划、观察、文献信息等，不访问硬件。MCP 不规定智能体/科研人员怎样做自己的实验记录本，只提供可读的真实交互底账。
 - **时间语义**：`ts_utc` UTC RFC3339、`ts_unix_ns` 纳秒整数；`session_elapsed_ms`/`duration_ms` 用单调时钟，不受墙钟调整影响；`event_id` 时间前缀可引用，读取顺序为 JSONL 追加顺序；`started_at_utc`/`finished_at_utc`/`sent_at_utc`/`echo_at_utc`/`observed_at_utc`/`attempted_at_utc` 明确是 MCP 主机观测/发送时间，不是硬件时钟；不假装同时启动。
 - **边界**：日志只覆盖 MCP 调用与该 MCP 的 agent 备注，看不到中控/其他软件的状态改变；不是认证 ELN/GLP，没有签名/审批/防篡改；无自动清理/保留策略。`append_journal_note` 的备注是自述，不是已验证设备事实。卸载/清理 `~/.lf24-mcp` 前必须备份 `journal`。
-- **更正**：工程师澄清参考 README 中“复位清零/所有数值归零”为不准确信息，实际为物理复位按钮；移除 HARDWARE/instructions 中 v0.4.4 添加的“复位后可能归零”警告。按用户决定，本版不设计/不实现 MCP、APP、中控屏同时使用时的仲裁器；文档改为明确“不支持与其它软件并发访问同一设备”。
+- **更正**：此前“复位清零/所有数值归零”的说明不准确，实际为物理复位按钮；移除 HARDWARE/instructions 中 v0.4.4 添加的“复位后可能归零”警告。本版不实现 MCP、APP、中控屏同时使用时的仲裁器；文档明确“不支持与其它软件并发访问同一设备”。
 - 新增 `journal.py`、`tests/test_journal.py` 与 MCP 日志集成测试；当前 96 项测试通过。通道映射、工具参数与硬件控制行为未改（仅新增日志与返回中的时间戳字段）。
 
 ## v0.4.4
 
-按设备负责人确认，统一文档与运行时说明中的功率、冷却、写入顺序和异常边界；不改变通道映射与硬件控制逻辑。
+统一文档与运行时说明中的功率、冷却、写入顺序和异常边界；不改变通道映射与硬件控制逻辑。
 
-- **统一写入顺序**：所有组合写入（`set_channel`、`apply_all` 以及整块双系统）统一为“先磁搅设置并确认，后灯光设置并确认”。删除此前“灯灭必须先于搅拌”的特殊规则；产品认为该先后没有安全差别，关键是串口命令串行、不互相挤占。分步调用也沿用同一顺序。
-- **区分电功率与光功率**：当前提供给智能体的可能只有电功率（如5W/5000mW级，实际以客户BOM为准）；不得当作光功率、辐照度或校准值，不得把电功率换算成光功率。“一半亮度”默认按“最大电功率/驱动档位的一半≈128/255”理解并回显，但明确是口语假设、不写死；有客户 BOM/标定则按该台配置。
-- **客户定制 BOM**：说明波长、实际波长分布、电参数和光学校准应按客户所订购仪器的 BOM/配置提供给智能体；未提供或缺失时标未知，不套用其他客户或“白光/5000mW”的猜测。
-- **外接水冷不在 MCP 控制范围**：高功率档可能需要外接冷水机；MCP 不能控制或读取流量/温度，也不能替操作者确认水冷就绪。写入前必须由操作者按该设备 BOM 确认冷却条件。
-- **异常与共存说明**：补入 MCP 文件锁只协调 MCP 进程，不防厂商软件/串口助手/触摸中控；v0.5.0 已修正此项措辞，并撤回后来被工程师澄清为不实的复位清零说法。
+- **统一写入顺序**：所有组合写入（`set_channel`、`apply_all` 以及整块双系统）统一为“先磁搅设置并确认，后灯光设置并确认”。删除此前“灯灭必须先于搅拌”的特殊规则；关键是串口命令串行、不互相挤占。分步调用也沿用同一顺序。
+- **区分电功率与光功率**：当前提供给智能体的可能只有电功率（如5W/5000mW级，实际以该台仪器的配置/BOM 资料为准）；不得当作光功率、辐照度或校准值，不得把电功率换算成光功率。“一半亮度”默认按“最大电功率/驱动档位的一半≈128/255”理解并回显，但明确是口语假设、不写死；有该台仪器的 BOM/标定资料则按其配置。
+- **仪器配置与 BOM**：波长、实际波长分布、电参数和光学校准应按该台仪器的 BOM/配置提供给智能体；未提供或缺失时标未知，不套用其他仪器或“白光/5000mW”的猜测。
+- **外接水冷不在 MCP 控制范围**：高功率档可能需要外接冷水机；MCP 不能控制或读取流量/温度，也不能替操作者确认水冷就绪。写入前必须由操作者按该台仪器 BOM/配置确认冷却条件。
+- **异常与共存说明**：MCP 文件锁只协调 MCP 进程，不防厂商软件/串口助手/触摸中控；不支持与这些程序并发访问同一设备。
 - 运行时 `instructions`、`get_device_guide` 与 AGENTS/AGENT_WORKFLOW/HARDWARE/PHYSICAL_LAYOUT/INSTALL 同步以上口径。
 
 ## v0.4.3
 
 物理灯眼布局与自然语言定位文档，不改通道映射代码和硬件行为。
 
-- 新增 [PHYSICAL_LAYOUT.md](PHYSICAL_LAYOUT.md)：按用户确认的实体布局，2 个 Block 排×每排3个 Block；后排（第一排）左起 Block1–3，前排（第二排）左起 Block4–6；每个 Block 四眼 2×2，左上CH1、右上CH2、左下CH3、右下CH4。24 个眼形成4个物理眼排×6列。
+- 新增 [PHYSICAL_LAYOUT.md](PHYSICAL_LAYOUT.md)：实体布局为 2 个 Block 排×每排3个 Block；后排（第一排）左起 Block1–3，前排（第二排）左起 Block4–6；每个 Block 四眼 2×2，左上CH1、右上CH2、左下CH3、右下CH4。24 个眼形成4个物理眼排×6列。
 - 纠正旧示例口径：**“第一排第五个眼”＝Block3/CH1，不是 Block2/CH1**；第一眼排只有6个眼，不能把四个通道误当成横排一行。
 - 明确“眼排”与“Block排”区别、整块 Block 的 `channel="all"` 用法、整排/整机范围、`set_channel` 只做单眼、不能用 `apply_all` 只改一排。所有写入前回显物理位置和标准 Block/CH。
 - 补充自然语言数值建议：1500转直接作为 rpm；“一半亮度”按原始档位约128/255并说明不是实测光强一半；0/255分别关/满档，不能量化的说法应询问。
@@ -73,32 +73,32 @@
 
 ## v0.4.0
 
-整合工程师最新 [DominicQin/LF24-MCP](https://github.com/DominicQin/LF24-MCP) 的硬件事实与工具习惯，同时保留我们的严格校验、显式设备身份和失败可见。
+统一 LF24 硬件事实与工具约定，同时保留本项目的严格校验、显式设备身份和失败可见。
 
 - **物理模型**：每个 Block = 1 块磁搅板 + 1 块光源板，两种板都4通道；对外通道统一为 CH1–CH4。磁搅输入 `channel=1..4`（或 `all`），底层 CJ 帧自动换成 CH0–CH3；灯光输入字符串 `"CH1".."CH4"`（或 `"all"`）。输出 stirrer 的 `channel` 统一 `"CH1".."CH4"`。
 - **磁搅量程**：0 停机，运行 **200–3000 RPM**，1–199 拒绝（替换 v0.3.x 的150下限）。
 - **节拍**：相邻串口指令至少间隔200ms，传输层对 SET/REQ/Modbus读写统一等待。
 - **多设备软件识别**：`scan_ports(probe=true)` 扫描全部串口，只发只读 REQ/Modbus0x03；只有严格合法磁搅 RES 才算 LF24，通用 Modbus 响应仅作候选不自动绑定。识别成功后按端口名自动绑定：`COM3 → LF24-COM3`，`/dev/ttyUSB0 → LF24-ttyUSB0`；重复扫描复用，旧手动绑定同端口/同指纹可迁移。`probe=false`只列端口不发帧。没有全局 select_port，所有工具仍需显式 device_id。
-- **工具名方案A**：新增/对齐 `get_device_guide`、`scan_ports`、`get_status`、`get_stirrer`、`set_stirrer`、`get_lights`、`set_lights`（slave参数）、`set_channel`、`apply_all`；保留我们的 `list_devices/bind_device/unbind_device` 及 v0.3 兼容别名。
+- **工具集**：新增/对齐 `get_device_guide`、`scan_ports`、`get_status`、`get_stirrer`、`set_stirrer`、`get_lights`、`set_lights`（slave参数）、`set_channel`、`apply_all`；保留 `list_devices/bind_device/unbind_device` 及 v0.3 兼容别名。
 - **组合写入**：`set_channel`/`apply_all` 分阶段：磁搅目标先全部确认，成功才写灯；磁搅失败完全不碰灯。后一步灯失败返回 isError=true 并保留已生效的磁搅，不回滚、不假称整机成功。
 - **灯光说明**：每路额定最大约5000mW、255满功率设定；线性每级约19.6mW只是估算，不是光功率计测量。
 - 测试更新到90项（工作树源码，fake serial），新增扫描识别/仅Modbus不自绑、COM-ID生成、迁移旧绑定、200ms节拍、公共通道映射、get_status、set_channel/apply_all分阶段成功与失败等。
 
 ## v0.3.2
 
-按设备工程师提供的 `serial_ctl.py`、`lf24_light.py` 与 `lf24-mcp` 参考实现补齐真实协议：
+补齐真实硬件协议：
 
 - 磁搅 ASCII `SET`/`REQ` 线上帧统一追加 **CRLF**（`...:E8\r\n`）；回读允许 `AT32F421 ... System Ready!` 等启动杂讯在有效 RES 前，但帧内仍严格校验板号、四通道完整性和字段。
 - 灯光新增 Modbus **0x03 读保持寄存器**（`read_lights`）并放开单路灯光 `set_lights(device_id, block, channel, value)`：`CH1..CH4` 单路、`channel="all"` 整板同值、`block="all"` 跨板/整机。`set_block_light` 保留为整板便捷别名。
 - 灯光写入在每次 `0x06` 精确回显后，自动用 `0x03` 回读受影响灯寄存器；仅全部匹配才 `status="register_values_verified"`，回显成功但回读不等/失败均 `isError=true`。`optical_output_verified` 始终 false。
-- 磁搅与灯光共用同一个绑定串口；改为**每次工具调用打开串口、事务结束即关闭**，空闲 MCP 不再长期占用 COM3；调用期间保持线程锁/跨进程文件/绑定锁。默认超时与工程师参考一致：ASCII 1.5s、Modbus 0.8s、SET 后回读等待 0.25s。
-- 磁搅量程仍按设备负责人确认：`0` 或 `150–3000 RPM`；不采用工程师参考 server 中宽松的 `10000`。灯光范围 0–255、从站映射 1..6、四寄存器 `0x0060..0x0063` 保持不变。
+- 磁搅与灯光共用同一个绑定串口；改为**每次工具调用打开串口、事务结束即关闭**，空闲 MCP 不再长期占用 COM3；调用期间保持线程锁/跨进程文件/绑定锁。默认超时：ASCII 1.5s、Modbus 0.8s、SET 后回读等待 0.25s。
+- 磁搅量程：`0` 或 `150–3000 RPM`。灯光范围 0–255、从站映射 1..6、四寄存器 `0x0060..0x0063` 保持不变。
 - 测试更新为工作树 69 项（含 CRLF 字节、启动杂讯、0x03 校验、单路/整板/整机灯光写入与回读不符、每次调用开关串口等）。
 
 ## v0.3.1
 
-- 磁搅规则按设备确认：`rpm=0` 为停机，运行范围 **150–3000 RPM**（含端点），1–149 不接受。支持已确认的全机广播 `7E:SET:CJ:all:all:{rpm}:E8`，并逐板回读。
-- 灯光按设备确认：原始值 **0–255**；Block 1..6 依次对应 Modbus 从站 1..6；整 Block 调光对同一板的 `0x0060、0x0061、0x0062、0x0063` 四个寄存器写同一个值，每次写入均要求精确回显。
+- 磁搅规则：`rpm=0` 为停机，运行范围 **150–3000 RPM**（含端点），1–149 不接受。支持全机广播 `7E:SET:CJ:all:all:{rpm}:E8`，并逐板回读。
+- 灯光规则：原始值 **0–255**；Block 1..6 依次对应 Modbus 从站 1..6；整 Block 调光对同一板的 `0x0060、0x0061、0x0062、0x0063` 四个寄存器写同一个值，每次写入均要求精确回显。
 - 修正 USB 身份比较：绑定时缺失的 serial/location 不再当通配符；后续出现不同值或缺少稳定字段时要求重新确认绑定，避免替换设备被当作原设备。
 - 绑定文件增加跨进程锁与每次操作前重读；绑定原子保存失败不污染内存；另一进程删除绑定后旧进程不能再操作。若串口由其它进程持有，解绑返回 `port_busy`，不会在可能仍有写入方时假称解绑成功。
 - 跨线程关闭串口时正确释放文件锁。
